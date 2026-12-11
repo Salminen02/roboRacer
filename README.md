@@ -13,6 +13,14 @@ race:          CSV --> track baked into the acados solver --> MPCC
                lidar --> particle filter (on the SLAM map) --> EKF (gyro, wheel speed) --> MPCC
 ```
 
+![SLAM map from one mapping lap](docs/slam_map.png)
+
+The map above comes from a single mapping lap in the own simulator: the car drives the
+unknown track with a lidar-only follow-the-gap driver while the graph SLAM builds the map
+(simulated lidar, wheel speed and gyro noise). The track extracted from the map (red) lies
+within a few centimetres of the true track (green). Regenerate with
+`.venv/bin/python tools/show_mapping.py --english --save docs/slam_map.png`.
+
 ## Results
 
 30 s headless runs (`./check.sh`, `gazebo/check.sh`).
