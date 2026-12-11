@@ -6,6 +6,14 @@ the mapping lap, and track extraction from the map. The same controller and esti
 runs in a lightweight own simulator (raylib), in deterministic headless checks, and in
 Gazebo Harmonic through ROS 2 nodes that use only real-car sensor topics.
 
+![MPCC racing line](docs/race.gif)
+
+First lap from a standing start on the `random22` track (own simulator, racing tuning):
+the MPCC plans 5 s ahead with the whole track baked into the solver, so it brakes before
+the corners, cuts them on the inside and reaches 7 m/s on the straights (car drawn 2×
+size). Regenerate: `build/mpc_benchmark 16 race.csv normal 8` and
+`.venv/bin/python tools/race_gif.py race.csv docs/race.gif`.
+
 ```
 mapping lap:   lidar + wheel speed + gyro --> follow-the-gap driver + graph SLAM --> map (PGM + YAML)
 track:         map --> centerline + widths (trackextract.py) --> CSV --> spline (tracklib.py)
