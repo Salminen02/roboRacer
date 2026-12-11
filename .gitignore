@@ -1,0 +1,8 @@
+/build/
+/build_*/
+/.venv/
+/gazebo/world.sdf
+__pycache__/
+/gazebo/walls.obj
+/gazebo/track_lines.obj
+compile_commands.json

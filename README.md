@@ -1,0 +1,102 @@
+# roboRacer
+
+An F1TENTH-style autonomous racing stack: model predictive contouring control (MPCC) with
+[acados](https://docs.acados.org), state estimation, lidar localization, a custom graph SLAM for
+the mapping lap, and track extraction from the map. The same controller and estimation code
+runs in a lightweight own simulator (raylib), in deterministic headless checks, and in
+Gazebo Harmonic through ROS 2 nodes that use only real-car sensor topics.
+
+```
+mapping lap:   lidar + wheel speed + gyro --> follow-the-gap driver + graph SLAM --> map (PGM + YAML)
+track:         map --> centerline + widths (trackextract.py) --> CSV --> spline (tracklib.py)
+race:          CSV --> track baked into the acados solver --> MPCC
+               lidar --> particle filter (on the SLAM map) --> EKF (gyro, wheel speed) --> MPCC
+```
+
+## Results
+
+30 s headless runs (`./check.sh`, `gazebo/check.sh`).
+
+| | own simulator | Gazebo (ROS 2, full sensor stack) |
+|---|---|---|
+| Racing (progress weight 8), `random22` track | 2.44 laps, ~10.9 s lap | 2.34 laps, up to 7 m/s |
+| Lidar localization (known map) | 1.1 cm RMS | 1.5 cm RMS |
+| SLAM mapping lap, keyframe pose error | 4.3 cm RMS | 8.5 cm RMS |
+| Track extracted from the SLAM map vs. true track (boundaries) | 5.1 cm RMS | 8.1 cm RMS |
+| Race on the SLAM-extracted track, SLAM map localization | | 2.35 laps (known track: 2.34) |
+
+## Features
+
+- **MPCC** (`src/robot/controller/`): kinematic bicycle model with steering-servo lag,
+  friction circle, brake limit, asymmetric track corridor, progress maximization (racing
+  line). The whole track is baked into the solver at build time.
+- **Arbitrary tracks** (`tracklib.py`, `tracks/`): CSV in the F1TENTH/TUM format
+  (`x, y, w_tr_right, w_tr_left`) -> periodic arc-length cubic spline, geometry checks.
+  Select the track per build: `cmake -B build_x -DRR_TRACK=$PWD/tracks/x.csv`.
+- **State estimation** (`src/robot/estimator/`): EKF with gyro bias, slip-aware wheel speed.
+- **Lidar localization** (`src/robot/localization/`): particle filter with ray marching on a
+  distance-transform map, scan latency compensation.
+- **SLAM** (`src/robot/slam/`): scan-to-submap matching (Gauss-Newton on a distance field,
+  odometry prior), loop closure (correlative search, degeneracy check), sparse 2D pose graph
+  optimization, log-odds map in ROS `map_server` format. `tools/slam_replay` replays a
+  recorded mapping lap offline.
+- **Track extraction** (`trackextract.py`): distance-transform ridge following -> centerline
+  and widths -> track CSV in the map frame.
+- **Gazebo** (`gazebo/`): world generated from the track CSV, ROS 2 nodes `rr_mpc_node`,
+  `rr_localization`, `rr_mapping`, `rr_sim_sensors` (the only simulation-specific node).
+
+## Requirements
+
+Tested on Ubuntu 22.04 (WSL2), g++ 11, CMake 3.22, Python 3.10.
+
+- **acados** (built, with `acados_template` installed into your Python), tested with
+  v0.5.3. Point CMake to it with `-DACADOS_DIR=<acados>` or the `ACADOS_SOURCE_DIR`
+  environment variable (default `~/acados`).
+- **Python**: `casadi numpy scipy matplotlib pillow` + `acados_template`. CMake uses
+  `./.venv/bin/python` if it exists, otherwise `python3` (override: `-DRR_PYTHON=...`).
+- Fetched automatically by CMake: Eigen 3.4, raylib 5.5.
+- **Optional, for Gazebo**: ROS 2 Humble, Gazebo Harmonic (gz sim 8) and the matching
+  `ros_gz` bridge (`ros-humble-ros-gzharmonic`). The ROS 2 nodes are built only if ROS 2 is
+  sourced when running CMake.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e <acados>/interfaces/acados_template casadi numpy scipy matplotlib pillow
+```
+
+## Build and run
+
+```bash
+source /opt/ros/humble/setup.bash          # optional: also builds the Gazebo/ROS 2 nodes
+cmake -S . -B build -DACADOS_DIR=<acados>   # generates the solver for tracks/random22.csv (~40 s)
+cmake --build build -j8
+
+./build/roboRacer                           # own simulator with graphics (two cars)
+./check.sh                                  # headless checks: model consistency, racing,
+                                            # estimation, localization, SLAM on every track
+./build/mapping_lap map.yaml                # mapping lap in the own simulator
+.venv/bin/python tools/show_mapping.py      # mapping lap -> map and extracted track plot
+
+./gazebo/run.sh                             # race in Gazebo (window)
+./gazebo/run.sh --mapping                   # SLAM mapping lap in Gazebo
+./gazebo/slam_race.sh                       # mapping lap -> track -> solver -> race,
+                                            # localization on the SLAM map
+./gazebo/check.sh                           # headless Gazebo checks
+```
+
+Another track: `cmake -S . -B build_hairpin -DRR_TRACK=$PWD/tracks/hairpin.csv`, then
+`./gazebo/run.sh --build build_hairpin`.
+
+## Documentation
+
+- `docs/ARCHITECTURE.md`: design, data flow, coordinate frames, measured results and
+  lessons from moving from the own simulator to Gazebo.
+- `MPC.md`: the MPCC formulation.
+
+Code identifiers are in English; comments and the documentation above are in Finnish
+(the project is developed in Finnish). Source comments document coordinate frames, units,
+vector orderings and the reasons for limits.
+
+## License
+
+MIT, see `LICENSE`.
