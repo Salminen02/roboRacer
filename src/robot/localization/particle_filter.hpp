@@ -41,7 +41,12 @@ struct ParticleFilterConfig {
     double likelihoodExponent = 0.3;   // säteiden riippuvuuden kompensointi (ks. yllä)
     double resampleThreshold = 0.5;
     // Liikekohina: keskihajonta per √s, kasvaa nopeuden mukana (luisto kasvaa vauhdissa).
-    double posNoise = 0.04, posNoisePerSpeed = 0.03;  // [m/√s], [m/√s per m/s]
+    double posNoise = 0.04, posNoisePerSpeed = 0.03;  // [m/√s], [m/√s per m/s] (sivusuunta)
+    // Ajosuunta (auton x-akseli) erikseen: pyöräanturi mittaa sen suoraan. < 0: posNoise*.
+    // Omassa simulaattorissa 0.01 / 0.005 paransi paikannusta pitkillä suorilla (hairpin
+    // 4.0 -> 3.0 cm rms tunnetulla kartalla, 16 -> 14 cm SLAM-kartalla; 2026-12-11), mutta
+    // oletus on ennallaan, kunnes se on kokeiltu Gazebossa, jossa pyörät luistavat.
+    double alongNoise = -1.0, alongNoisePerSpeed = -1.0;
     double yawNoise = 0.04, yawNoisePerSpeed = 0.03;  // [rad/√s], [rad/√s per m/s]
 };
 
@@ -70,10 +75,13 @@ public:
         if (!initialized_ || dt <= 0.0) return;
         const double sq = std::sqrt(dt), v = std::abs(speed);
         const double sPos = (cfg_.posNoise + cfg_.posNoisePerSpeed * v) * sq;
+        const double sAlong = cfg_.alongNoise < 0.0 ? sPos : (cfg_.alongNoise + cfg_.alongNoisePerSpeed * v) * sq;
         const double sYaw = (cfg_.yawNoise + cfg_.yawNoisePerSpeed * v) * sq;
         for (auto& p : particles_) {
-            p.x += speed * std::cos(p.yaw) * dt + sPos * normal_(rng_);
-            p.y += speed * std::sin(p.yaw) * dt + sPos * normal_(rng_);
+            const double c = std::cos(p.yaw), s = std::sin(p.yaw);
+            const double nAlong = sAlong * normal_(rng_), nLat = sPos * normal_(rng_);
+            p.x += speed * c * dt + c * nAlong - s * nLat;
+            p.y += speed * s * dt + s * nAlong + c * nLat;
             p.yaw += yawRate * dt + sYaw * normal_(rng_);
         }
     }

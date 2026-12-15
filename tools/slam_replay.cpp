@@ -69,6 +69,11 @@ int main(int argc, char** argv)
     LidarSpec spec;
     SlamConfig config;
     if (std::getenv("SLAM_NO_LOOP")) config.loopMinSeparation = 1 << 30;  // vain etuosa (diagnostiikka)
+    // Diagnostiikka: odometriaprioreiden keskihajonnat (SLAM_ODOM="pos perMeter yaw perMeter").
+    if (const char* v = std::getenv("SLAM_ODOM")) {
+        std::istringstream o(v);
+        o >> config.odomPosStd >> config.odomPosStdPerMeter >> config.odomYawStd >> config.odomYawStdPerMeter;
+    }
     Slam slam(spec, config);
     std::vector<double> stamps;
     double maxMs = 0.0;

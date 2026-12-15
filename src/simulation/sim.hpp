@@ -21,11 +21,13 @@ struct SimSnapshot {
     double updateTimeMs = 0.0;
     double maxUpdateTimeMs = 0.0;
     unsigned int slowUpdates = 0;
+    bool dynamicPhysics = false;  // Robot::Physics::dynamic
 };
 
 class Simulation {
 public:
-    Simulation();
+    // physics: auton fysiikka (Robot::Physics); dynamic = renkaat luistavat (lähempänä Gazeboa).
+    explicit Simulation(Robot::Physics physics = Robot::Physics::kinematic);
 
     void update(float dt);
     void reset();
@@ -36,6 +38,7 @@ public:
     const Robot& getRobot() const { return robots[0]; }
 
 private:
+    Robot::Physics physics;
     std::array<Robot, 2> robots;
     std::array<std::unique_ptr<acadosNMPC>, 2> controllers;
     std::array<double, 2> predictionTimes{};

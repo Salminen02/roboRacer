@@ -27,14 +27,18 @@ struct CarModel : s::DynamicsModel<6, 2> {
     // 1 / STEER_P_GAIN); pidä samana. Sama arvo on acados.py:ssä (steer_time_constant).
     double steerTimeConstant = 0.1;
 
+    // Vierintä- ja ilmanvastus nopeudella v [m/s^2]. Vierintävastus pehmennetty nollan lähellä.
+    double resistance(double speed) const
+    {
+        const double v2 = speed * speed;
+        return rollingResistance * v2 / (v2 + 0.01) + quadraticDrag * v2;
+    }
+
     State derivative(const State& x, const Input& u, double) const override
     {
-        const double v2 = x[v] * x[v];
-        const double resistance = rollingResistance * v2 / (v2 + 0.01) + quadraticDrag * v2;
-
         // Rajoilla oleva tila ei liiku rajan yli: paikallaan oleva auto ei peruuta
         // jarruttamalla, eikä ohjauskulma kasva rajan yli.
-        double dv = u[accel] - resistance;
+        double dv = u[accel] - resistance(x[v]);
         if (x[v] <= 0.0 && dv < 0.0) dv = 0.0;
         double dDelta = u[steerRate];
         if ((x[delta] >= maxSteer && dDelta > 0.0) || (x[delta] <= -maxSteer && dDelta < 0.0)) dDelta = 0.0;

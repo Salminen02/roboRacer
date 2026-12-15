@@ -8,7 +8,7 @@ project(roboRacer LANGUAGES C CXX)
 #   model_consistency CarModel vs. acadosin MPC-malli (check.sh)
 #   localization_check lidar-kartan säteenheitto vs. tarkka geometria (check.sh)
 #   rr_mpc_node       ROS 2 -solmu: estimaattori + säädin (vain jos ROS 2 on ladattu:
-#                     source /opt/ros/humble/setup.bash ennen cmakea)
+#                     source gazebo/ros_env.sh ennen cmakea)
 #   rr_sim_sensors    ROS 2 -solmu: Gazebon anturit oikean auton muotoon
 #   rr_localization   ROS 2 -solmu: lidar-paikannus (partikkelisuodin) -> /pose
 

@@ -93,7 +93,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-source /opt/ros/humble/setup.bash
+source ./ros_env.sh
 # Headless-ajo eristetään: oma Gazebo-osio ja ROS-domain, jotta tarkistus ei sekoitu
 # samaan aikaan auki olevaan Gazebo-ikkunaan (muuten molemmat käyttäisivät /cmd_vel ja /odom).
 if [ "$HEADLESS" = 1 ]; then
@@ -121,7 +121,7 @@ case "$LOCALIZATION" in lidar|truth|none) ;; *) echo "--localization: lidar | tr
 PY=$(sed -n 's/^RR_PYTHON:FILEPATH=//p' "$BUILD/CMakeCache.txt")
 [ -x "$PY" ] || { echo "RR_PYTHON puuttuu $BUILD/CMakeCache.txt:stä: aja cmake uudelleen" >&2; exit 1; }
 for exe in "$NODE" "$SENSORS" "$LOCALIZER"; do
-    [ -x "$exe" ] || { echo "Puuttuu $exe: käännä ROS 2 ladattuna: source /opt/ros/humble/setup.bash && cmake -S . -B $BUILD && cmake --build $BUILD -j8" >&2; exit 1; }
+    [ -x "$exe" ] || { echo "Puuttuu $exe: käännä ROS 2 ladattuna: source gazebo/ros_env.sh && cmake -S . -B $BUILD && cmake --build $BUILD -j8" >&2; exit 1; }
 done
 
 WORLD_TRACK=${WORLD_TRACK:-$TRACK}

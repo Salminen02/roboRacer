@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -40,7 +41,14 @@ int main(int argc, char** argv)
     SimulatedSensors sensors;
     SimulatedLidar lidar;
     GapFollower driver(lidar.spec());
-    Slam slam(lidar.spec());
+    SlamConfig slamConfig;
+    // Diagnostiikka: kartan log-odds-painot ympäristömuuttujista.
+    if (const char* v = std::getenv("RR_MAP_HIT")) slamConfig.mapHit = std::atof(v);
+    if (const char* v = std::getenv("RR_MAP_MISS")) slamConfig.mapMiss = std::atof(v);
+    Slam slam(lidar.spec(), slamConfig);
+    // RR_SLAM_LOG=tiedosto: anturiloki slam_replayn muodossa (O/S/T-rivit, ks. slam_replay.cpp).
+    std::ofstream slamLog;
+    if (const char* v = std::getenv("RR_SLAM_LOG")) slamLog.open(v);
     const auto wall = std::chrono::steady_clock::now();
 
     // 1. Gyron biaskalibrointi paikallaan.
@@ -70,6 +78,7 @@ int main(int argc, char** argv)
         const SensorReadings r = sensors.read(robot.model(), robot.state(), dt);
         const double yawRate = r.gyro - gyroBias;
         slam.addOdometry(r.wheelSpeed, yawRate, dt);
+        if (slamLog) slamLog << "O " << r.wheelSpeed << ' ' << yawRate << ' ' << dt << '\n';
         const double yawMid = deadReckoning.yaw + 0.5 * yawRate * dt;
         deadReckoning.x += r.wheelSpeed * std::cos(yawMid) * dt;
         deadReckoning.y += r.wheelSpeed * std::sin(yawMid) * dt;
@@ -90,6 +99,12 @@ int main(int argc, char** argv)
             sinceScan = 0.0;
             const LidarScan scan = lidar.scan(t[CarModel::px], t[CarModel::py], t[CarModel::yaw], simTime);
             cmd = driver.command(scan);
+            if (slamLog) {
+                slamLog << "T " << simTime << ' ' << t[CarModel::px] << ' ' << t[CarModel::py] << ' ' << t[CarModel::yaw]
+                        << "\nS " << simTime;
+                for (double range : scan.ranges) slamLog << ' ' << range;
+                slamLog << '\n';
+            }
             if (slam.addScan(scan)) truthAtKeyframe.push_back({t[CarModel::px], t[CarModel::py], t[CarModel::yaw]});
         }
     }
@@ -120,7 +135,10 @@ int main(int argc, char** argv)
               << "odom_end_error=" << std::hypot(deadReckoning.x - t[CarModel::px], deadReckoning.y - t[CarModel::py])
               << " m min_wall_clearance=" << minWallClearance << " m collisions=" << collisions << '\n';
     if (output != "-") {
-        if (!writeMapServer(slam.buildMap(), output)) {
+        // RR_MAP_TRUTH_POSES=1 (diagnostiikka): kartta todellisista asennoista.
+        const bool truthPoses = std::getenv("RR_MAP_TRUTH_POSES") != nullptr;
+        const double resolution = std::getenv("RR_MAP_RES") ? std::atof(std::getenv("RR_MAP_RES")) : 0.0;
+        if (!writeMapServer(slam.buildMap(resolution, truthPoses ? &truthAtKeyframe : nullptr), output)) {
             std::cerr << "Cannot write map: " << output << '\n';
             return 2;
         }

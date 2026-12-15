@@ -18,7 +18,7 @@ constexpr std::array<CarSettings, 2> carSettings{{
 }};
 }
 
-Simulation::Simulation()
+Simulation::Simulation(Robot::Physics physics) : physics(physics), robots{Robot(physics), Robot(physics)}
 {
     reset();
 }
@@ -64,6 +64,7 @@ SimSnapshot Simulation::getSnapshot() const
 {
     SimSnapshot snapshot;
     snapshot.time = time;
+    snapshot.dynamicPhysics = physics == Robot::Physics::dynamic;
     for (std::size_t index = 0; index < robots.size(); ++index) {
         snapshot.cars[index].state = robots[index].state();
         snapshot.cars[index].predictedTrajectory = controllers[index]->getPredictedTrajectory();

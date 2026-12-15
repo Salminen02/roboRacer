@@ -5,6 +5,11 @@
 //              antureista (SimulatedSensors, kiinteä siemen -> deterministinen)
 //   lidar      kuten estimated, mutta paikannus tulee lidarista partikkelisuotimella
 //              (SimulatedLidar -> ParticleFilter -> CarEstimator::updatePose)
+// Argumentti 7 (vain lidar): partikkelisuotimen kartta map_server-tiedostosta (esim.
+// mapping_lapin SLAM-kartta). Lidar näkee silti todelliset seinät, joten tämä mittaa
+// paikannusta epätarkalla kartalla kuten kisassa. Oletus: kartta radan seinistä.
+// Valitsin --dynamic (missä kohtaa tahansa): auton fysiikka CarDynamicsModel (renkaat
+// luistavat, lähempänä Gazeboa); oletus CarModel (= MPC:n malli). Ks. src/robot/robot.hpp.
 #include "../src/robot/controller/controller.hpp"
 #include "../src/robot/estimator/car_estimator.hpp"
 #include "../src/robot/localization/particle_filter.hpp"
@@ -19,13 +24,25 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <vector>
 
-int main(int argc, char** argv)
+int main(int rawArgc, char** rawArgv)
 {
+    // --dynamic pois positionaalisten argumenttien joukosta.
+    Robot::Physics physics = Robot::Physics::kinematic;
+    std::vector<char*> args;
+    for (int i = 0; i < rawArgc; ++i) {
+        if (std::string(rawArgv[i]) == "--dynamic")
+            physics = Robot::Physics::dynamic;
+        else
+            args.push_back(rawArgv[i]);
+    }
+    const int argc = static_cast<int>(args.size());
+    char** argv = args.data();
     const double duration = argc > 1 ? std::atof(argv[1]) : 120.0;
     if (!(duration > 0.0) || !std::isfinite(duration)) {
         std::cerr << "Usage: mpc_benchmark [duration_seconds] [output.csv|-] [normal|offset|estimated|lidar]"
-                     " [progress_weight] [max_speed_m_s] [track_margin_m]\n";
+                     " [progress_weight] [max_speed_m_s] [track_margin_m] [localization_map.yaml] [--dynamic]\n";
         return 2;
     }
     std::ofstream csv;
@@ -38,7 +55,7 @@ int main(int argc, char** argv)
         csv << "time,x,y,heading,speed,steering,acceleration,path_theta,path_distance,lateral_acceleration,solves,failures,width_left,width_right,lateral_offset\n";
     }
 
-    Robot robot;
+    Robot robot(physics);
     bool useEstimator = false;
     bool useLidar = false;
     if (argc > 3) {
@@ -57,12 +74,23 @@ int main(int argc, char** argv)
     }
     SimulatedSensors sensors;
     CarEstimator estimator(sensors.spec());
-    const OccupancyMap map = OccupancyMap::fromWalls(walls::segments());
+    const OccupancyMap map =
+        argc > 7 ? OccupancyMap::fromMapServer(argv[7]) : OccupancyMap::fromWalls(walls::segments());
+    if (map.width() == 0) {
+        std::cerr << "Cannot read map: " << argv[7] << '\n';
+        return 2;
+    }
     SimulatedLidar lidar;
-    ParticleFilter localizer(map, lidar.spec());
+    ParticleFilterConfig pfConfig;
+    // Diagnostiikka: partikkelisuotimen ajosuuntainen liikekohina (ks. ParticleFilterConfig).
+    if (const char* s = std::getenv("RR_PF_ALONG")) pfConfig.alongNoise = std::atof(s);
+    if (const char* s = std::getenv("RR_PF_ALONG_V")) pfConfig.alongNoisePerSpeed = std::atof(s);
+    ParticleFilter localizer(map, lidar.spec(), pfConfig);
     double sinceScan = 1e9;  // ensimmäisellä kutsulla heti pyyhkäisy (alustus)
     double simTime = 0.0;
+    double previousSpeed = 0.0;
     double locSumSqPos = 0.0, locMaxPos = 0.0, locSumSqYaw = 0.0;
+    double locSumSqAlong = 0.0, locSumSqLat = 0.0;  // auton suunnassa / sivulle (kuten rr_mpc_node)
     int locSamples = 0;
     // Paikannus lidarista: pyyhkäisy lidarin tahdissa (40 Hz), suodin -> base_linkin paikka EKF:lle.
     const auto lidarLocalize = [&](const SensorReadings& r, double stepDt) {
@@ -82,6 +110,10 @@ int main(int argc, char** argv)
         const double e = std::hypot(p.x - truth[CarModel::px], p.y - truth[CarModel::py]);
         const double eYaw = std::remainder(p.yaw - truth[CarModel::yaw], track::twoPi);
         locSumSqPos += e * e;
+        const double ex = p.x - truth[CarModel::px], ey = p.y - truth[CarModel::py];
+        const double along = ex * std::cos(truth[CarModel::yaw]) + ey * std::sin(truth[CarModel::yaw]);
+        locSumSqAlong += along * along;
+        locSumSqLat += e * e - along * along;
         locMaxPos = std::max(locMaxPos, e);
         locSumSqYaw += eYaw * eYaw;
         ++locSamples;
@@ -89,9 +121,15 @@ int main(int argc, char** argv)
     // Alustus: ensimmäinen anturilukema (sisältää paikannuksen) ennen säätimen luontia.
     const auto observe = [&](double stepDt) {
         simTime += stepDt;
-        const SensorReadings r = sensors.read(robot.model(), robot.state(), stepDt);
+        const SensorReadings r = sensors.read(robot.state(), robot.yawRate(), robot.wheelSpeed(), stepDt);
         estimator.predict(r.gyro, stepDt);
-        estimator.updateWheelSpeed(r.wheelSpeed);  // ei luistoa eikä kiihtyvyysanturia: accel = 0
+        // Kiihtyvyys pyörien luiston epävarmuuteen (EstimatorTuning::slipNoise), kuten Gazebossa
+        // IMU:n x-kiihtyvyys. Kinemaattisessa mallissa ei luistoa: 0. Huom: dynaamisessa
+        // mallissa toteutunut kiihtyvyys ilman IMU:n kohinaa.
+        const double accel = physics == Robot::Physics::dynamic && stepDt > 0.0
+                                 ? (robot.state()[CarModel::v] - previousSpeed) / stepDt : 0.0;
+        previousSpeed = robot.state()[CarModel::v];
+        estimator.updateWheelSpeed(r.wheelSpeed, accel);
         if (useLidar)
             lidarLocalize(r, stepDt);
         else if (r.hasPose)
@@ -150,7 +188,7 @@ int main(int argc, char** argv)
         // Etumerkillinen sivuetäisyys (> 0 vasemmalla); |·| = etäisyys keskiviivasta.
         const double lateralOffset = track::lateral(state[CarModel::px], state[CarModel::py], theta);
         const double distance = std::abs(lateralOffset);
-        const double lateral = state[CarModel::v] * state[CarModel::v] * std::tan(state[CarModel::steer]) / robot.model().wheelbase;
+        const double lateral = state[CarModel::v] * robot.yawRate();
         maxDistance = std::max(maxDistance, distance);
         if (!track::inside(state[CarModel::px], state[CarModel::py], theta, controller.trackMargin)) ++corridorViolations;
         if (!track::inside(state[CarModel::px], state[CarModel::py], theta)) ++trackViolations;
@@ -172,6 +210,7 @@ int main(int argc, char** argv)
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     std::cout << "simulated=" << duration << " s wall=" << elapsed << " s laps=" << laps
               << " progress=" << theta / track::length() << " laps track=" << track_data::name
+              << " physics=" << (physics == Robot::Physics::dynamic ? "dynamic" : "kinematic")
               << " track_length=" << track::length() << " m\n"
               << "max_distance=" << maxDistance << " m max_speed=" << maxSpeed
               << " m/s max_lateral_accel=" << maxLateralAcceleration << " m/s^2\n"
@@ -187,6 +226,8 @@ int main(int argc, char** argv)
     }
     if (useLidar && locSamples > 0) {
         std::cout << "loc_rms_pos=" << std::sqrt(locSumSqPos / locSamples) << " m loc_max_pos=" << locMaxPos
+                  << " m loc_rms_along=" << std::sqrt(locSumSqAlong / locSamples)
+                  << " m loc_rms_lat=" << std::sqrt(std::max(0.0, locSumSqLat) / locSamples)
                   << " m loc_rms_yaw=" << std::sqrt(locSumSqYaw / locSamples) << " rad scans=" << locSamples << '\n';
     }
 }

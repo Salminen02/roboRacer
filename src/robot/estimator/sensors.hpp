@@ -45,12 +45,19 @@ public:
     explicit SimulatedSensors(SensorSpec spec = {}, unsigned seed = 1) : spec_(spec), rng_(seed) {}
 
     // Lukemat todellisesta tilasta. Kutsutaan kerran askeleella (dt = askeleen pituus).
+    // Kinemaattinen malli: kiertymisnopeus v tan(steer) / L, pyörä = kori.
     SensorReadings read(const CarModel& model, const CarModel::State& x, double dt)
     {
+        return read(x, x[CarModel::v] * std::tan(x[CarModel::steer]) / model.wheelbase, x[CarModel::v], dt);
+    }
+
+    // Yleinen: todellinen kiertymisnopeus [rad/s] ja takapyörien kehänopeus [m/s] annetaan
+    // (dynaamisessa mallissa renkaat luistavat, ks. Robot::yawRate, Robot::wheelSpeed).
+    SensorReadings read(const CarModel::State& x, double trueYawRate, double trueWheelSpeed, double dt)
+    {
         SensorReadings r;
-        const double trueYawRate = x[CarModel::v] * std::tan(x[CarModel::steer]) / model.wheelbase;
         r.gyro = trueYawRate + spec_.gyroBias + spec_.gyroNoise * normal_(rng_);
-        r.wheelSpeed = x[CarModel::v] + spec_.wheelSpeedNoise * normal_(rng_);
+        r.wheelSpeed = trueWheelSpeed + spec_.wheelSpeedNoise * normal_(rng_);
 
         sinceLastPose_ += dt;
         if (sinceLastPose_ >= 1.0 / spec_.poseRate - 1e-9) {

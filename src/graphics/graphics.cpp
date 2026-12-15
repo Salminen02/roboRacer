@@ -162,7 +162,9 @@ void Graphics::cast()
     DrawText(TextFormat("100 Hz sim step: %.2f ms  max: %.2f ms  over 10 ms: %u  FPS: %i",
                         snapshot.updateTimeMs, snapshot.maxUpdateTimeMs, snapshot.slowUpdates, GetFPS()),
              20, 74, 20, DARKGRAY);
-    DrawText("2 passes per car at 20 Hz; predicted opponents", 20, 102, 20, DARKGRAY);
+    DrawText(TextFormat("2 passes per car at 20 Hz; predicted opponents; physics: %s",
+                        snapshot.dynamicPhysics ? "dynamic (tire slip)" : "kinematic (= MPC model)"),
+             20, 102, 20, DARKGRAY);
     const double separation = std::hypot(snapshot.cars[0].state[CarModel::px] - snapshot.cars[1].state[CarModel::px],
                                          snapshot.cars[0].state[CarModel::py] - snapshot.cars[1].state[CarModel::py]);
     const double safetyDistance = std::max(snapshot.cars[0].safetyRadius, snapshot.cars[1].safetyRadius);

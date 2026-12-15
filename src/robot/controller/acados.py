@@ -185,10 +185,23 @@ band_half_width = ca.fmax(0.0, 0.5 * (width_left + width_right) - track_margin)
 path_distance_squared = (contour_error - band_centre)**2 + lag_error**2
 allowed_path_distance = band_half_width
 
-# The reference point is not allowed to advance faster than the car's speed:
-# ||dp_path/dtheta|| * theta_dot - v <= 0. This links virtual progress to the
-# physical speed, but does not by itself enforce their equality.
-progress_speed_excess = path_speed_per_theta * u_sym[2] - x_sym[4]
+# The reference point may not advance along the centerline faster than the car does.
+# The car's speed along the centerline (curvilinear coordinates) is
+#     ds/dt = v cos(psi - psi_path) / (1 - n kappa),
+# n = signed lateral offset (contour_error, > 0 left), kappa = centerline curvature
+# (> 0 = left turn). Multiplied through by (1 - n kappa) > 0 (inside the track,
+# tracklib.check_track: inner wall radius > 0):
+#     ||dp_path/dtheta|| theta_dot (1 - n kappa) - v cos(psi - psi_path) <= 0.
+# Huom: ennen 2026-12-13 raja oli pelkkä v. Sisäkaarteessa (n kappa > 0) auto etenee
+# keskiviivaa pitkin nopeammin kuin v, joten sisälinja ei tuottanut palkkiota: linja jäi
+# pitkissä mutkissa ulos ja kierros oli 23.6 % hitaampi kuin optimi (tools/min_time_line.py).
+# n on etäisyys vertailupisteestä (ei projektio), joten ehto on tarkka kun lag_error ≈ 0.
+path_tangent_derivative = ca.jacobian(path_tangent, x_sym)[:, 6]
+path_curvature = ((path_tangent[0] * path_tangent_derivative[1] - path_tangent[1] * path_tangent_derivative[0])
+                  / path_speed_per_theta**3)
+heading_alignment = ca.cos(x_sym[2]) * t_norm[0] + ca.sin(x_sym[2]) * t_norm[1]  # cos(psi - psi_path)
+progress_speed_excess = (path_speed_per_theta * u_sym[2] * (1 - contour_error * path_curvature)
+                         - x_sym[4] * heading_alignment)
 
 # Lateral acceleration from the kinematic bicycle model: v^2*tan(steer)/L.
 # Later bounds limit it in both directions. Here x[5] is the actual steering angle
@@ -276,8 +289,12 @@ max_steer_rate = 1.0
 max_vtheta   = 10.0 / PROGRESS_SCALE
 max_steer    = 0.65    # sama kuin Robot::move
 max_speed    = 200.0
-max_lateral_accel = 5.0
-max_total_accel = 7.0  # pitoympyrä [m/s^2]; μ·g ≈ 9.8 Gazebossa, ~30 % marginaali
+# Sivukiihtyvyys ja pitoympyrä [m/s^2]; μ·g ≈ 9.8 Gazebossa. 2026-12-13: 5 / 7 -> 7 / 8.5,
+# haettu omalla simulaatiolla dynaamisella fysiikalla (mpc_benchmark --dynamic, 30 s):
+# 5/7 2.82, 6/8 2.95, 7/8.5 3.13, 7/9 3.13 kierrosta; 8/9.5 ajoi ulos (kinemaattisessa
+# fysiikassa 8/9.5 oli nopein, 3.32: siksi rajat haetaan dynaamisella fysiikalla).
+max_lateral_accel = 7.0
+max_total_accel = 8.5
 
 # Ohjausrajoitukset
 ocp.constraints.lbu = np.array([max_brake, -max_steer_rate, 0.0])

@@ -14,7 +14,11 @@
 # (tosi 0.02). Virheet verrataan tosipaikkaan samalla aikaleimalla (rr_mpc_node).
 # est_rms_v: takapyörät luistavat jarrutuksessa; ilman EKF:n luistomallia (slipNoise) 0.16.
 # Rajat ovat siksi väljiä: ne kaatuvat oikeista vioista, eivät vaihtelusta.
-# Vertailu: oma simulaatio (mpc_benchmark 30 - lidar 8) 2.42 kierrosta.
+# 2026-12-13 tarkan etenemisehdon jälkeen (acados.py, yksi ajo): 2.546 kierrosta, max etäisyys
+# 1.27 m, 0 ulosajoa, est_rms_pos 0.019 m, est_rms_v 0.099 m/s (enemmän luistoa), loc_rms_pos 0.013 m.
+# Vertailu: oma simulaatio (mpc_benchmark 30 - lidar 8) 2.42 kierrosta (ennen ehtoa).
+# 2026-12-13 rajat 7 / 8.5 m/s² (acados.py, yksi ajo): 2.754 kierrosta, max nopeus 7.3 m/s,
+# 0 ulosajoa, est_rms_pos 0.020 / est_max_pos 0.120 m, est_rms_v 0.099 m/s, loc_rms_pos 0.014 m.
 # Rauhallisella virityksellä (--progress-weight 1) 1.51 kierrosta, est 0.027 / loc 0.05 m.
 set -euo pipefail
 cd "$(dirname "$0")"

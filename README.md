@@ -35,17 +35,26 @@ within a few centimetres of the true track (green). Regenerate with
 
 | | own simulator | Gazebo (ROS 2, full sensor stack) |
 |---|---|---|
-| Racing (progress weight 8), `random22` track | 2.44 laps, ~10.9 s lap | 2.34 laps, up to 7 m/s |
+| Racing (progress weight 8), `random22` track | 3.20 laps, 8.31 s lap (minimum-time reference: 7.85 s) | 2.75 laps, up to 7.3 m/s |
+| Racing with tire-slip physics (`--dynamic`); Gazebo with true state | 3.13 laps (with EKF: 3.04) | 2.80 laps |
 | Lidar localization (known map) | 1.1 cm RMS | 1.5 cm RMS |
 | SLAM mapping lap, keyframe pose error | 4.3 cm RMS | 8.5 cm RMS |
 | Track extracted from the SLAM map vs. true track (boundaries) | 5.1 cm RMS | 8.1 cm RMS |
-| Race on the SLAM-extracted track, SLAM map localization | | 2.35 laps (known track: 2.34) |
+| Race on the SLAM-extracted track, SLAM map localization | | 2.85 laps (known track: 2.75) |
 
 ## Features
 
 - **MPCC** (`src/robot/controller/`): kinematic bicycle model with steering-servo lag,
   friction circle, brake limit, asymmetric track corridor, progress maximization (racing
   line). The whole track is baked into the solver at build time.
+- **Tire-slip physics** (`src/robot/car_dynamics.hpp`, `--dynamic` in `roboRacer` and
+  `mpc_benchmark`): dynamic single-track model with rear-wheel drive and braking, Coulomb-like
+  friction pyramid as in ODE/DART and longitudinal load transfer, fitted to a Gazebo log. The MPC
+  keeps its kinematic model, so the plant/model mismatch resembles Gazebo's (rear wheels slip
+  ~0.4 m/s when braking; −4 m/s² commanded gives −4.5 m/s² instead of −5.4).
+- **Minimum-time reference** (`tools/min_time_line.py`): offline lap-time-optimal line with the
+  same vehicle model and limits (CasADi + IPOPT), compared against an MPC run lap by lap:
+  `build/mpc_benchmark 30 run.csv normal 8 && .venv/bin/python tools/min_time_line.py --compare run.csv --plot cmp.png`.
 - **Arbitrary tracks** (`tracklib.py`, `tracks/`): CSV in the F1TENTH/TUM format
   (`x, y, w_tr_right, w_tr_left`) -> periodic arc-length cubic spline, geometry checks.
   Select the track per build: `cmake -B build_x -DRR_TRACK=$PWD/tracks/x.csv`.
@@ -71,8 +80,8 @@ Tested on Ubuntu 22.04 (WSL2), g++ 11, CMake 3.22, Python 3.10.
 - **Python**: `casadi numpy scipy matplotlib pillow` + `acados_template`. CMake uses
   `./.venv/bin/python` if it exists, otherwise `python3` (override: `-DRR_PYTHON=...`).
 - Fetched automatically by CMake: Eigen 3.4, raylib 5.5.
-- **Optional, for Gazebo**: ROS 2 Humble, Gazebo Harmonic (gz sim 8) and the matching
-  `ros_gz` bridge (`ros-humble-ros-gzharmonic`). The ROS 2 nodes are built only if ROS 2 is
+- **Optional, for Gazebo**: ROS 2 with Gazebo Harmonic (gz sim 8) and the `ros_gz` bridge:
+  Humble on Ubuntu 22.04 (`ros-humble-ros-gzharmonic`) or Jazzy on 24.04 (`ros-jazzy-ros-gz`). The ROS 2 nodes are built only if ROS 2 is
   sourced when running CMake.
 
 ```bash
@@ -83,11 +92,12 @@ python3 -m venv .venv
 ## Build and run
 
 ```bash
-source /opt/ros/humble/setup.bash          # optional: also builds the Gazebo/ROS 2 nodes
+source gazebo/ros_env.sh                   # optional: also builds the Gazebo/ROS 2 nodes
 cmake -S . -B build -DACADOS_DIR=<acados>   # generates the solver for tracks/random22.csv (~40 s)
 cmake --build build -j8
 
 ./build/roboRacer                           # own simulator with graphics (two cars)
+./build/roboRacer --dynamic                 # same with tire-slip physics (closer to Gazebo)
 ./check.sh                                  # headless checks: model consistency, racing,
                                             # estimation, localization, SLAM on every track
 ./build/mapping_lap map.yaml                # mapping lap in the own simulator

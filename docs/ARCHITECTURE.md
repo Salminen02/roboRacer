@@ -96,6 +96,22 @@ pyörät + gyro --+--> Slam: avainkehys 0.25 m -> sovitus paikalliseen karttaan 
   8.5 cm rms, reunat 8.1 / 18.8 cm; kisa 2.35 kierrosta / 30 s (tunnetulla radalla 2.34),
   paikannus 9.6 cm rms (tunnetulla kartalla 1.5 cm), tosiseiniin vähintään 0.40 m.
   Hairpin: kartoitus 13 cm rms, reunat 11 / 29 cm.
+- Paikannus SLAM-kartalla (oma simulaattori: `mpc_benchmark 30 - lidar 8 200 0.15 kartta.yaml`;
+  tulostaa myös virheen ajosuuntaan / sivulle). 2026-12-11 kartan rasterointi korjattu
+  (ks. opitut 17): random22 5.7 -> 4.5 cm rms, hairpin 19 -> 16 cm. Tosiasennoista
+  rakennetulla kartalla (`RR_MAP_TRUTH_POSES=1 mapping_lap`) 1.0 / 3.9 cm eli kuten
+  tunnetulla kartalla: jäljellä oleva virhe tulee SLAMin asentovirheestä.
+  2026-12-15 MPC-rajoilla 7 / 8.5 vanha -> uusi rasterointi: random22 5.2 -> 4.4 cm
+  (`--dynamic` 5.2 -> 4.6), hairpin 18.8 -> 13.6 cm (`--dynamic` 16.5 -> 16.2).
+- AVOIN: hairpin + `--dynamic` + estimaattori ajaa ulos rajoilla 7 / 8.5 (30 s: estimated
+  130 ja lidar 306..579 käytävärikettä, lidar myös solverivirheitä), tositilalla ei.
+  Rajat haettiin random22:lla, ja `check.sh` ajaa dynaamisen fysiikan vain sillä.
+- AVOIN: SLAMin etuosan kulmaharha. Gazebon hairpin-lokeilla gyrossa jää ~−1 mrad/s bias,
+  ja pyyhkäisysovituksella on oma, suurempi kulmaharha (väljä kulmapriori: −0.2 rad /
+  kierros), joten tiukka priori seuraa gyroa. Gazebon hairpin-kartoitus vaihtelee 13–27 cm,
+  ja huonoimmalla kartalla radan irrotus epäonnistui (sisäseinä ristiin). Tiheämpi kenttä
+  (kaikki säteet + interpolointi) ei auttanut. Diagnostiikka: `RR_SLAM_LOG` (mapping_lap)
+  ja `SLAM_ODOM`, `SLAM_NO_LOOP` (slam_replay).
 
 ## Tilaestimointi (`src/robot/estimator/`)
 
@@ -176,4 +192,9 @@ pyörät + gyro --+--> Slam: avainkehys 0.25 m -> sovitus paikalliseen karttaan 
     viestejä hukkui ja odometria katkesi. Löytyi toistamalla tallennettu loki
     (slam_replay) ilman Gazeboa. Korjaus: harvempi haku (0.1 m / 0.02 rad, joka 3.
     avainkehys, max ~90 ms) ja syvä jono (1000). Mittaa callbackin kesto.
+17. **Kartan rasterointi siirsi seiniä.** Lidarin kohina vie osumia seinän eteen; kun osuman
+    log-odds (0.85) painoi ohitusta (−0.4) enemmän ja solu oli 5 cm, seinän eteen kasvoi
+    varattuja soluja ja kartan säteet olivat keskimäärin 5.9 cm liian lyhyitä. Partikkeli-
+    suodin ajautui. Korjaus: ohitus −1.1, solu 2.5 cm (harha −0.8 cm). Erota kartan virhe
+    asentovirheestä rakentamalla kartta tosiasennoista.
 

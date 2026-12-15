@@ -4,6 +4,9 @@
 #   racing     normal kilpavirityksellä (progress_weight 8)
 #   estimated  säädin näkee EKF:n tilan simuloiduista antureista (paikannus = tosi + kohina)
 #   lidar      kuten estimated, mutta paikannus lidarista partikkelisuotimella
+#   dynamic    racing dynaamisella fysiikalla (CarDynamicsModel: renkaat luistavat, kuten
+#              Gazebossa; MPC:n malli pysyy kinemaattisena)
+#   dynamic_estimated  dynamic + estimaattori (pyörien luisto näkyy pyöräanturissa)
 # kartoituskierros (SLAM -> kartta -> rata, ks. mapping_check)
 # sekä racing ja kartoitus jokaisella muulla radalla (tracks/*.csv, omat buildit build_tracks/), ja
 # hylkää ajon, jos solveri epäonnistuu, auto karkaa radalta, tulosteessa on NaN tai
@@ -69,14 +72,31 @@ echo "== mapping"
 mapping_check build "$(cat build/track_path.txt)"
 
 # racing = normal kilpavirityksellä (progress_weight 8, kuten Gazebon run.sh ja raylib).
-for scenario in normal racing estimated lidar; do
+for scenario in normal racing dynamic dynamic_estimated estimated lidar; do
     echo "== $scenario"
-    if [ "$scenario" = racing ]; then
+    if [ "$scenario" = dynamic ]; then
+        out=$(./build/mpc_benchmark "${1:-30}" - normal 8 --dynamic)
+        echo "$out"
+        # 2026-12-13, 30 s: 3.129 kierrosta (kinemaattinen 3.195). Rajoilla 5 / 7 m/s² 2.821
+        # (kinemaattinen 2.901, Gazebo tosipaikalla 2.677). Raja ~5 % alempi.
+        check_values "$out" '
+            if (v["progress"] < 2.97 * '"${1:-30}"' / 30) { print "CHECK FAILED: dynamic: liian hidas (" v["progress"] " kierrosta)"; exit 1 }'
+    elif [ "$scenario" = dynamic_estimated ]; then
+        out=$(./build/mpc_benchmark "${1:-30}" - estimated 8 --dynamic)
+        echo "$out"
+        # 2026-12-13, 30 s: 3.038 kierrosta, est_rms_v 0.087 m/s (Gazebo, koko ketju: 2.754 ja
+        # 0.099). Rajoilla 5 / 7 m/s² 2.655 ja 0.109. Ilman luistoa est_rms_v on ~0.05.
+        check_values "$out" '
+            if (v["progress"] < 2.88 * '"${1:-30}"' / 30) { print "CHECK FAILED: dynamic_estimated: liian hidas (" v["progress"] " kierrosta)"; exit 1 }
+            if (v["est_rms_v"] > 0.15) { print "CHECK FAILED: dynamic_estimated: est_rms_v " v["est_rms_v"] " > 0.15 m/s"; exit 1 }'
+    elif [ "$scenario" = racing ]; then
         out=$(./build/mpc_benchmark "${1:-30}" - normal 8)
         echo "$out"
-        # 2026-12-11, 30 s: 2.444 kierrosta (rauhallinen 1.51). Raja ~5 % alempi.
+        # 2026-12-13, 30 s: 3.195 kierrosta, lentävä kierros 8.31 s (optimi samoilla rajoilla
+        # 7.85 s, tools/min_time_line.py); rajoilla 5 / 7 m/s² 2.901, ennen tarkkaa
+        # etenemisehtoa (acados.py) 2.444. Raja ~5 % alempi.
         check_values "$out" '
-            if (v["progress"] < 2.3 * '"${1:-30}"' / 30) { print "CHECK FAILED: racing: liian hidas (" v["progress"] " kierrosta)"; exit 1 }'
+            if (v["progress"] < 3.03 * '"${1:-30}"' / 30) { print "CHECK FAILED: racing: liian hidas (" v["progress"] " kierrosta)"; exit 1 }'
     else
         out=$(./build/mpc_benchmark "${1:-30}" - "$scenario")
         echo "$out"
@@ -85,7 +105,7 @@ for scenario in normal racing estimated lidar; do
     grep -q  'failures=0 '              <<<"$out"    || fail "$scenario: solverin epäonnistumisia"
     grep -q  'track_center_violations=0' <<<"$out"   || fail "$scenario: keskipiste radan ulkopuolella"
     grep -q  'controls_over_50ms=0'     <<<"$out"    || echo "VAROITUS: ohjauslaskenta yli 50 ms (riippuu koneen kuormasta)" >&2
-    [ "$scenario" = normal ] || [ "$scenario" = racing ] && continue
+    case "$scenario" in normal|racing|dynamic|dynamic_estimated) continue ;; esac
 
     # Estimaattori (anturikohinat: src/robot/estimator/sensors.hpp). 2026-12-11, 30 s:
     # estimated est_rms_pos 0.020 / est_max_pos 0.056 m, lidar 0.009 / 0.049 m;

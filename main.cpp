@@ -1,11 +1,16 @@
 #include "src/graphics/graphics.hpp"
 #include "src/simulation/simThread.hpp"
 
+#include <cstring>
 #include <memory>
 
-int main()
+// ./roboRacer [--dynamic]   --dynamic: renkaat luistavat (CarDynamicsModel, lähempänä Gazeboa)
+int main(int argc, char** argv)
 {
-    SimThread simThread(std::make_unique<Simulation>());
+    Robot::Physics physics = Robot::Physics::kinematic;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--dynamic") == 0) physics = Robot::Physics::dynamic;
+    SimThread simThread(std::make_unique<Simulation>(physics));
     simThread.start();
 
     Graphics graphics(&simThread);

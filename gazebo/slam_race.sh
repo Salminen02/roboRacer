@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-source /opt/ros/humble/setup.bash
+source ./ros_env.sh
 TRACK=${TRACK:-$(cat "$ROOT/build/track_path.txt")}
 PY=$(sed -n 's/^RR_PYTHON:FILEPATH=//p' "$ROOT/build/CMakeCache.txt")  # sama Python kuin buildissa
 # Uudet buildit perivät pääbuildin acadosin, Pythonin ja raylibin lähdekoodin.

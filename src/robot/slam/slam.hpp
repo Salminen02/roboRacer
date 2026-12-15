@@ -64,6 +64,15 @@ struct SlamConfig {
     double loopAngularStep = 0.02;   // [rad]
     int loopSubmapHalf = 15;         // ehdokkaan kartta: avainkehykset j ± 15
     double loopMinInliers = 0.8;
+    // Kartan log-odds: osuma ja ohitus (säde kulkee solun läpi). Ks. buildMap.
+    // Huom: lidarin kohina (2 cm) vie osan osumista seinän eteen. Kun osuma painoi
+    // ohitusta enemmän (0.85 / −0.4) ja solu oli 5 cm, seinän eteen kasvoi varattuja
+    // soluja: säteet olivat kartassa keskimäärin 5.9 cm liian lyhyitä, ja partikkelisuodin
+    // ajautui (random22 5.7 cm, hairpin 19 cm rms). Vahvempi ohitus ja 2.5 cm solu:
+    // harha −0.8 cm, tosiasennoin rakennetulla kartalla paikannus kuten tunnetulla
+    // kartalla (2026-12-11). Ohitus < −1.3 alkaa syödä seiniin aukkoja.
+    double mapHit = 0.85, mapMiss = -1.1;
+    double mapResolution = 0.025;   // [m]
     double loopMinConditioning = 0.3;   // random22 0.43..0.61; hairpinin suora ~0.1 (degeneroitunut)
 };
 
@@ -154,13 +163,19 @@ public:
 
     // Log-odds-ruudukko kaikista avainkehyksistä. Säde merkitsee solut vapaiksi
     // (Bresenham) ja päätepisteen varatuksi; ei osumaa (inf) = vapaa rangeMax:iin asti.
-    GridMap buildMap(double resolution = 0.05) const
+    // poses: avainkehysten asennot (diagnostiikka, esim. todelliset asennot: kartan
+    // rasteroinnin virhe erikseen SLAMin asentovirheestä). Oletus: optimoidut asennot.
+    // resolution <= 0: mapResolution.
+    GridMap buildMap(double resolution = 0.0, const std::vector<Pose2D>* poses = nullptr) const
     {
-        constexpr double hit = 0.85, miss = -0.4, clampLog = 5.0;  // log-odds
+        if (resolution <= 0.0) resolution = cfg_.mapResolution;
+        auto poseOf = [&](int k) -> const Pose2D& { return poses ? (*poses)[k] : graph_.node(k); };
+        const double hit = cfg_.mapHit, miss = cfg_.mapMiss;
+        constexpr double clampLog = 5.0;  // log-odds
         double minX = 1e18, minY = 1e18, maxX = -1e18, maxY = -1e18;
         for (int k = 0; k < graph_.size(); ++k)
             for (const auto& p : keyframes_[k].points) {
-                const Point2D q = transform(graph_.node(k), p);
+                const Point2D q = transform(poseOf(k), p);
                 minX = std::min(minX, q.x), maxX = std::max(maxX, q.x);
                 minY = std::min(minY, q.y), maxY = std::max(maxY, q.y);
             }
@@ -181,7 +196,7 @@ public:
             l = static_cast<float>(std::clamp(l + value, -clampLog, clampLog));
         };
         for (int k = 0; k < graph_.size(); ++k) {
-            const Pose2D& pose = graph_.node(k);
+            const Pose2D& pose = poseOf(k);
             const Point2D origin = transform(pose, {lidar_.mountOffset, 0.0});
             int ox, oy;
             if (!cell(origin.x, origin.y, ox, oy)) continue;
