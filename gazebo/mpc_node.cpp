@@ -21,8 +21,8 @@
 //         ajastin ei koskaan lauennut. IMU-tahdistus poistaa riippuvuuden kokonaan.
 //
 // Askel (tick): estimaattorin ennustus tällä gyronäytteellä, korjaus uusilla pyörä- ja
-// paikannusmittauksilla, säätimen ohjaus estimaatista. Mittausten viivettä ei vielä
-// kompensoida (paikannus on tuoreimmillaan 0–10 ms vanha).
+// paikannusmittauksilla, säätimen ohjaus estimaatista. Paikannuksen ikä kompensoidaan
+// aikaleimasta (CarEstimator::updatePose, age); gyron ja pyörien viivettä ei.
 //
 // MPC antaa ohjauksen muodossa u = [kiihtyvyys, ohjauskulman muutosnopeus]
 // (CarModel::Input). Auto ottaa nopeuden ja ohjauskulman, joten solmu integroi
@@ -52,6 +52,9 @@
 
 #include "robot/controller/controller.hpp"
 #include "robot/estimator/car_estimator.hpp"
+#include "robot/localization/pose_error.hpp"
+#include "robot/localization/pose_history.hpp"
+#include "ros_convert.hpp"
 #include "track.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -63,7 +66,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <deque>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -73,11 +75,6 @@
 namespace {
 
 constexpr double kSpeedBand = 1.0;       // [m/s] v_cmd:n suurin ero estimoituun nopeuteen
-
-double yawFromQuaternion(const geometry_msgs::msg::Quaternion& q)
-{
-    return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-}
 
 // Uusin mittaus ja tieto, onko se jo käytetty.
 template <class T>
@@ -134,40 +131,21 @@ public:
         truthSub_ = create_subscription<nav_msgs::msg::Odometry>(
             "/ground_truth/odom", qos, [this](nav_msgs::msg::Odometry::SharedPtr m) {
                 truth_.set(*m);
-                const auto& p = m->pose.pose;
-                truthHistory_.push_back({rclcpp::Time(m->header.stamp).seconds(), p.position.x, p.position.y,
-                                         yawFromQuaternion(p.orientation)});
-                while (truthHistory_.size() > 2 && truthHistory_.back().t - truthHistory_.front().t > 1.0)
-                    truthHistory_.pop_front();
+                truthHistory_.push(rclcpp::Time(m->header.stamp).seconds(), toPose2D(m->pose.pose));
             });
         RCLCPP_INFO(get_logger(), "Tilan lähde: %s. Odotetaan antureita (/imu tahdistaa) ...", source.c_str());
     }
 
 private:
-    // Tosipaikka (base_link) hetkellä t lineaarisesti interpoloituna historiasta (1 s).
-    struct TruthSample { double t, x, y, yaw; };
-    std::optional<TruthSample> truthAt(double t) const
-    {
-        if (truthHistory_.size() < 2 || t < truthHistory_.front().t || t > truthHistory_.back().t)
-            return std::nullopt;
-        auto b = std::lower_bound(truthHistory_.begin(), truthHistory_.end(), t,
-                                  [](const TruthSample& s, double time) { return s.t < time; });
-        if (b == truthHistory_.begin()) return *b;
-        const auto a = std::prev(b);
-        const double f = b->t > a->t ? (t - a->t) / (b->t - a->t) : 0.0;
-        return TruthSample{t, a->x + f * (b->x - a->x), a->y + f * (b->y - a->y),
-                           a->yaw + f * std::remainder(b->yaw - a->yaw, track::twoPi)};
-    }
-
     // Tosipaikka taka-akselille siirrettynä (ks. "Vertailupiste" yllä).
     std::optional<State> truthState() const
     {
         if (!truth_.value) return std::nullopt;
-        const auto& pose = truth_.value->pose.pose;
+        const Pose2D rear = moveForward(toPose2D(truth_.value->pose.pose), -SensorSpec{}.poseOffset);
         State x = State::Zero();
-        x[CarModel::yaw] = yawFromQuaternion(pose.orientation);
-        x[CarModel::px] = pose.position.x - 0.5 * model_.wheelbase * std::cos(x[CarModel::yaw]);
-        x[CarModel::py] = pose.position.y - 0.5 * model_.wheelbase * std::sin(x[CarModel::yaw]);
+        x[CarModel::px] = rear.x;
+        x[CarModel::py] = rear.y;
+        x[CarModel::yaw] = rear.yaw;
         x[CarModel::v] = std::max(0.0, truth_.value->twist.twist.linear.x);
         x[CarModel::delta] = deltaCmd_;
         x[CarModel::steer] = steerModel_;
@@ -181,23 +159,13 @@ private:
         estimator_.predict(*gyro_.value, dt);  // tick tulee aina IMU-viestistä, joten näyte on uusi
         if (wheel_.take()) estimator_.updateWheelSpeed(*wheel_.value, accelX_);
         if (pose_.take()) {
-            const auto& p = *pose_.value;
+            const Pose2D p = toPose2D(*pose_.value);
             // Aikaleima = hetki, jota paikka kuvaa; EKF siirtää sen nykyhetkeen.
-            estimator_.updatePose(p.position.x, p.position.y, yawFromQuaternion(p.orientation), now - poseStamp_);
+            estimator_.updatePose(p.x, p.y, p.yaw, now - poseStamp_);
             // Paikannuksen virhe (base_link vs. tosi base_link) SAMALLA aikaleimalla; vain
             // simulaatiossa. Huom: aiemmin verrattiin uusimpaan tosipaikkaan, jolloin viestien
             // aikaero näkyi virheenä (7 m/s × 15 ms ≈ 10 cm). Jako ajosuuntaan ja sivulle.
-            if (const auto t = truthAt(poseStamp_)) {
-                const double ex = p.position.x - t->x, ey = p.position.y - t->y;
-                const double along = ex * std::cos(t->yaw) + ey * std::sin(t->yaw);
-                const double lateral = -ex * std::sin(t->yaw) + ey * std::cos(t->yaw);
-                const double e = std::hypot(ex, ey);
-                locSumSqPos_ += e * e;
-                locSumSqAlong_ += along * along;
-                locSumSqLat_ += lateral * lateral;
-                locMaxPos_ = std::max(locMaxPos_, e);
-                ++locSamples_;
-            }
+            if (const auto t = truthHistory_.at(poseStamp_)) locError_.add(p, *t);
         }
     }
 
@@ -280,15 +248,10 @@ private:
         // nopeudella ja suunnalla (vain mittariin; säätö ei käytä tosipaikkaa).
         const double truthAge = now - rclcpp::Time(truth_.value->header.stamp).seconds();
         truthAgeSum_ += truthAge;
-        const double ePos = std::hypot(
-            x[CarModel::px] - (truth[CarModel::px] + truthAge * truth[CarModel::v] * std::cos(truth[CarModel::yaw])),
-            x[CarModel::py] - (truth[CarModel::py] + truthAge * truth[CarModel::v] * std::sin(truth[CarModel::yaw])));
-        const double eYaw = std::remainder(x[CarModel::yaw] - truth[CarModel::yaw], track::twoPi);
-        estSumSqPos_ += ePos * ePos;
-        estMaxPos_ = std::max(estMaxPos_, ePos);
-        estSumSqYaw_ += eYaw * eYaw;
+        const Pose2D truthNow = moveForward({truth[CarModel::px], truth[CarModel::py], truth[CarModel::yaw]},
+                                            truthAge * truth[CarModel::v]);
+        const double ePos = estError_.add({x[CarModel::px], x[CarModel::py], x[CarModel::yaw]}, truthNow);
         estSumSqV_ += std::pow(x[CarModel::v] - truth[CarModel::v], 2);
-        ++estSamples_;
 
         if (now - lastLog_ >= 5.0) {
             lastLog_ = now;
@@ -321,18 +284,18 @@ private:
         // Koko ajon reaaliaikakerroin (sim-aika / seinäkelloaika); vain tiedoksi, ei check-rajaa.
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart_).count();
         std::printf("rtf=%.2f wall=%.1f s\n", wall > 0.0 ? (now - startTime_) / wall : 0.0, wall);
-        if (useEstimator_ && estSamples_ > 0) {
+        if (useEstimator_ && estError_.samples() > 0) {
             std::printf("est_rms_pos=%.3f m est_max_pos=%.3f m est_rms_yaw=%.3f rad est_rms_v=%.3f m/s\n",
-                        std::sqrt(estSumSqPos_ / estSamples_), estMaxPos_, std::sqrt(estSumSqYaw_ / estSamples_),
-                        std::sqrt(estSumSqV_ / estSamples_));
+                        estError_.rms(), estError_.max(), estError_.rmsYaw(),
+                        std::sqrt(estSumSqV_ / estError_.samples()));
             // Gazebo arpoo biaksen etumerkin, joten tosiarvo on ±SensorSpec::gyroBias.
             std::printf("gyro_bias_est=%.4f rad/s\n", estimator_.estimate()[EstimatorModel::gyroBias]);
         }
-        if (locSamples_ > 0) {
-            std::printf("truth_age_mean=%.4f s\n", truthAgeSum_ / std::max(1L, static_cast<long>(estSamples_)));
-            std::printf("loc_rms_pos=%.3f m loc_max_pos=%.3f m loc_rms_along=%.3f m loc_rms_lat=%.3f m poses=%ld\n",
-                        std::sqrt(locSumSqPos_ / locSamples_), locMaxPos_, std::sqrt(locSumSqAlong_ / locSamples_),
-                        std::sqrt(locSumSqLat_ / locSamples_), locSamples_);
+        if (locError_.samples() > 0) {
+            std::printf("truth_age_mean=%.4f s\n", truthAgeSum_ / std::max(1, estError_.samples()));
+            std::printf("loc_rms_pos=%.3f m loc_max_pos=%.3f m loc_rms_along=%.3f m loc_rms_lat=%.3f m poses=%d\n",
+                        locError_.rms(), locError_.max(), locError_.rmsAlong(), locError_.rmsLateral(),
+                        locError_.samples());
         }
         std::fflush(stdout);
     }
@@ -361,13 +324,11 @@ private:
     double simLast_ = 0.0;
     double theta_ = 0.0, progress_ = 0.0, maxDistance_ = 0.0, maxSpeedSeen_ = 0.0;
     double lastDistance_ = 0.0;
-    double estSumSqPos_ = 0.0, estMaxPos_ = 0.0, estSumSqYaw_ = 0.0, estSumSqV_ = 0.0;
-    long estSamples_ = 0;
-    double locSumSqPos_ = 0.0, locMaxPos_ = 0.0;  // paikannus (/pose) vs. tosipaikka
-    double locSumSqAlong_ = 0.0, locSumSqLat_ = 0.0;
-    std::deque<TruthSample> truthHistory_;
+    PoseErrorStats estError_;        // säätimen näkemä tila vs. tosi (taka-akseli)
+    PoseErrorStats locError_;        // paikannus (/pose) vs. tosipaikka (base_link)
+    double estSumSqV_ = 0.0;
+    PoseHistory truthHistory_{1.0};  // base_link, viimeinen 1 s
     double truthAgeSum_ = 0.0;
-    long locSamples_ = 0;
     std::ofstream csv_;
     int offTrackSamples_ = 0;
     bool finite_ = true;

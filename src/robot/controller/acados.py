@@ -9,7 +9,10 @@ import casadi as ca
 # Rata leivotaan generoituun solveriin: radan vaihto = uudelleengenerointi (CMake tekee).
 ROBORACER_DIR = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROBORACER_DIR))
-from tracklib import WHEELBASE, check_track, load_track  # noqa: E402
+from constants import (  # noqa: E402
+    MAX_ACCEL, MAX_BRAKE, MAX_LATERAL_ACCEL, MAX_STEER, MAX_STEER_RATE, MAX_TOTAL_ACCEL, PROGRESS_SCALE,
+    QUADRATIC_DRAG, ROLLING_RESISTANCE, STEER_TIME_CONSTANT, WHEELBASE)
+from tracklib import check_track, load_track  # noqa: E402
 
 TRACK_PATH = Path(os.environ.get("RR_TRACK", ROBORACER_DIR / "tracks" / "random22.csv"))
 track = load_track(TRACK_PATH)
@@ -21,14 +24,6 @@ if _errors:
 N  = 100
 dt = 0.05
 
-# Auton fyysiset vakiot (samat kuin Robot-luokassa)
-wheelbase = WHEELBASE
-# Ohjausservon aikavakio [s]. Huom: kopio CarModel::steerTimeConstant (car_model.hpp) ja
-# Gazebon servosta (make_world.py 1 / STEER_P_GAIN); pidä samana.
-steer_time_constant = 0.1
-rolling_resistance = 0.45
-quadratic_drag = 0.04
-
 # --- 2. AcadosModel ---
 model = AcadosModel()
 model.name = 'car_mpcc'
@@ -39,8 +34,8 @@ model.name = 'car_mpcc'
 x_sym = ca.MX.sym('x', 7)
 # Ohjausmuuttujat: [a, d_delta, v_theta]
 u_sym = ca.MX.sym('u', 3)
-# Parametrit: [progress_weight, track_margin, opponent_x, opponent_y, safety_radius, max_speed, actual_opponent_x, actual_opponent_y, hard_safety_radius]
-p_sym = ca.MX.sym('p', 9)
+# Parametrit: [progress_weight, track_margin, opponent_x, opponent_y, safety_radius, max_speed]
+p_sym = ca.MX.sym('p', 6)
 
 model.x = x_sym
 model.u = u_sym
@@ -57,8 +52,7 @@ track_knots, track_coefficients = track.casadi_bspline_data()
 # 8.83 m / rad), ja painot sekä Levenberg–Marquardt-regularisointi (10) on viritetty sille.
 # Suoraan metreinä LM jarrutti etenemistä ~78-kertaisesti: progress_weight 1 ajoi 1.9 eikä
 # 3.4 kierrosta / 60 s. Kiinteä skaala (ei riipu radan pituudesta) säilyttää virityksen.
-# Kopio: controller.hpp kProgressScale; pidä samana.
-PROGRESS_SCALE = 55.467742092310985 / (2.0 * np.pi)
+# Arvo: constants.py (C++: kProgressScale samasta lähteestä).
 
 # --- 4. Dynamiikka (kinemaattinen polkupyörämalli, acados integroi itse) ---
 def car_ode(x, u):
@@ -74,10 +68,10 @@ def car_ode(x, u):
     return ca.vertcat(
         v * ca.cos(psi),
         v * ca.sin(psi),
-        v * ca.tan(steer) / wheelbase,
+        v * ca.tan(steer) / WHEELBASE,
         d_delta,
-        a - rolling_resistance * v**2 / (v**2 + 0.01) - quadratic_drag * v**2,
-        (delta - steer) / steer_time_constant,
+        a - ROLLING_RESISTANCE * v**2 / (v**2 + 0.01) - QUADRATIC_DRAG * v**2,
+        (delta - steer) / STEER_TIME_CONSTANT,
         v_theta
     )
 
@@ -89,7 +83,7 @@ model.f_expl_expr = f_expl
 # generates functions and derivatives from them for use during optimization.
 # At each horizon stage the solver chooses a state x and control u, while p
 # supplies values set by the controller. In this section the important entries
-# are x = [x, y, heading, steering, speed, path_progress] and
+# are x = [x, y, heading, steering setpoint, speed, steering, path_progress] and
 # u = [acceleration, steering_rate, path_progress_rate].
 # Path progress is a virtual state: it identifies a reference point on the
 # track, rather than being the car's heading or its measured position.
@@ -206,7 +200,7 @@ progress_speed_excess = (path_speed_per_theta * u_sym[2] * (1 - contour_error * 
 # Lateral acceleration from the kinematic bicycle model: v^2*tan(steer)/L.
 # Later bounds limit it in both directions. Here x[5] is the actual steering angle
 # (servo output), x[4] is speed, and wheelbase is L. This constraint is configured as soft.
-lateral_acceleration = x_sym[4]**2 * ca.tan(x_sym[5]) / wheelbase
+lateral_acceleration = x_sym[4]**2 * ca.tan(x_sym[5]) / WHEELBASE
 
 # For each stage, p[2:4] holds the opponent's predicted position at that time.
 # The squared-distance expression is nonnegative outside a circle of radius
@@ -216,22 +210,12 @@ lateral_acceleration = x_sym[4]**2 * ca.tan(x_sym[5]) / wheelbase
 opponent_distance_squared = ca.sumsqr(x_sym[0:2] - p_sym[2:4])
 opponent_clearance = ca.if_else(p_sym[4] > 0.0, opponent_distance_squared - p_sym[4]**2, 1.0)
 
-# p[6:8] is the opponent's measured current position; p[8] is the hard-circle
-# radius, or zero when disabled. controller.cpp enables it when the cars are
-# sufficiently close, and supplies the same measured position to every stage.
-# Thus, when enabled, it is a stationary obstacle across this solve's horizon,
-# distinct from the moving, soft prediction above. The controller refreshes it
-# on the next solve. If the current state is already inside the hard circle,
-# the fixed initial state can make the optimization problem infeasible.
-actual_opponent_distance_squared = ca.sumsqr(x_sym[0:2] - p_sym[6:8])
-actual_opponent_clearance = ca.if_else(p_sym[8] > 0.0, actual_opponent_distance_squared - p_sym[8]**2, 1.0)
-
 # The upper bound of zero below makes this equivalent to v <= p[5]. Each car
 # can supply its own maximum speed through this online parameter.
 speed_excess = x_sym[4] - p_sym[5]
 
 # Pitoympyrä (friction circle): pitkittäis- ja sivuttaiskiihtyvyyden yhteisvektori
-# enintään max_total_accel (rajat alla). Kinemaattisessa mallissa ei ole renkaiden
+# enintään MAX_TOTAL_ACCEL (rajat alla). Kinemaattisessa mallissa ei ole renkaiden
 # liukumista, joten ilman tätä MPC jarruttaa täysillä (-8) samalla kun kääntää rajalla (5):
 # yhteensä ~9.7 m/s^2 ≈ μ·g (Gazebo μ = 1), ja Gazebossa auto liukui seinään (2026-12-11).
 # Pitkittäiskiihtyvyytenä käytetään ohjausta u[0] (ei vastusta), sivuttaisena samaa
@@ -241,16 +225,16 @@ total_accel_squared = u_sym[0]**2 + lateral_acceleration**2
 # Stack the intermediate-stage constraints in a fixed order. The bounds below
 # correspond to these entries: path distance <= 0, progress excess <= 0,
 # lateral acceleration within its limits, predicted clearance >= 0,
-# speed excess <= 0, and measured-position clearance >= 0. Path distance,
-# lateral acceleration, and predicted clearance are softened below. The
-# initial-stage progress constraint is also softened for starts from rest.
+# speed excess <= 0, and total acceleration within the friction circle. Path
+# distance, lateral acceleration, predicted clearance and total acceleration are
+# softened below. At the initial stage everything is softened (the measured state
+# may already violate a limit, and the car may start from rest).
 model.con_h_expr = ca.vertcat(
     path_distance_squared - allowed_path_distance**2,
     progress_speed_excess,
     lateral_acceleration,
     opponent_clearance,
     speed_excess,
-    actual_opponent_clearance,
     total_accel_squared,
 )
 model.con_h_expr_0 = model.con_h_expr
@@ -264,7 +248,6 @@ model.con_h_expr_e = ca.vertcat(
     lateral_acceleration,
     opponent_clearance,
     speed_excess,
-    actual_opponent_clearance,
 )
 
 # --- 6. AcadosOcp ---
@@ -277,46 +260,40 @@ ocp.dims.N = N
 ocp.cost.cost_type   = 'EXTERNAL'
 ocp.cost.cost_type_e = 'EXTERNAL'
 
-# Rajoitukset
-max_accel    = 4.0
+# Rajoitukset (arvot: constants.py)
 # Jarrutus -8 -> -4 (2026-12-11): Gazebon auto on takavetoinen ja jarruttaa vain takapyörillä;
 # niiden kuorma (~puolet, jarrutuksessa vähemmän) riittää μ = 1:llä ~4–5 m/s^2:iin. Kovempi
 # jarrutus lukitsi takapyörät ja auto pyörähti kaarteessa seinään (progress_weight 8).
-max_brake    = -4.0
-max_steer_rate = 1.0
 # Reference point speed along the track: 10 m/s in theta units (the former 1.0 rad/s
 # was 8.8 m/s); the car's speed is limited by p[5] and progress <= v anyway.
 max_vtheta   = 10.0 / PROGRESS_SCALE
-max_steer    = 0.65    # sama kuin Robot::move
 max_speed    = 200.0
 # Sivukiihtyvyys ja pitoympyrä [m/s^2]; μ·g ≈ 9.8 Gazebossa. 2026-12-13: 5 / 7 -> 7 / 8.5,
 # haettu omalla simulaatiolla dynaamisella fysiikalla (mpc_benchmark --dynamic, 30 s):
 # 5/7 2.82, 6/8 2.95, 7/8.5 3.13, 7/9 3.13 kierrosta; 8/9.5 ajoi ulos (kinemaattisessa
 # fysiikassa 8/9.5 oli nopein, 3.32: siksi rajat haetaan dynaamisella fysiikalla).
-max_lateral_accel = 7.0
-max_total_accel = 8.5
 
 # Ohjausrajoitukset
-ocp.constraints.lbu = np.array([max_brake, -max_steer_rate, 0.0])
-ocp.constraints.ubu = np.array([max_accel,  max_steer_rate, max_vtheta])
+ocp.constraints.lbu = np.array([MAX_BRAKE, -MAX_STEER_RATE, 0.0])
+ocp.constraints.ubu = np.array([MAX_ACCEL,  MAX_STEER_RATE, max_vtheta])
 ocp.constraints.idxbu = np.arange(3)
 
 # Tilarajoitukset (delta=3, v=4)
-ocp.constraints.lbx = np.array([-max_steer, 0.0])
-ocp.constraints.ubx = np.array([ max_steer, max_speed])
+ocp.constraints.lbx = np.array([-MAX_STEER, 0.0])
+ocp.constraints.ubx = np.array([ MAX_STEER, max_speed])
 ocp.constraints.idxbx = np.array([3, 4])
 
-ocp.constraints.lh = np.array([-1e15, -1e15, -max_lateral_accel, 0.0, -1e15, 0.0, 0.0])
-ocp.constraints.uh = np.array([0.0, 0.0, max_lateral_accel, 1e15, 0.0, 1e15, max_total_accel**2])
+ocp.constraints.lh = np.array([-1e15, -1e15, -MAX_LATERAL_ACCEL, 0.0, -1e15, 0.0])
+ocp.constraints.uh = np.array([0.0, 0.0, MAX_LATERAL_ACCEL, 1e15, 0.0, MAX_TOTAL_ACCEL**2])
 ocp.constraints.lh_0 = ocp.constraints.lh.copy()
 ocp.constraints.uh_0 = ocp.constraints.uh.copy()
-ocp.constraints.lh_e = np.array([-1e15, -max_lateral_accel, 0.0, -1e15, 0.0])
-ocp.constraints.uh_e = np.array([0.0, max_lateral_accel, 1e15, 0.0, 1e15])
+ocp.constraints.lh_e = np.array([-1e15, -MAX_LATERAL_ACCEL, 0.0, -1e15])
+ocp.constraints.uh_e = np.array([0.0, MAX_LATERAL_ACCEL, 1e15, 0.0])
 
-ocp.constraints.idxsh_0 = np.array([0, 1, 2, 3, 4, 5, 6])
-ocp.constraints.idxsh = np.array([0, 2, 3, 6])
+ocp.constraints.idxsh_0 = np.array([0, 1, 2, 3, 4, 5])
+ocp.constraints.idxsh = np.array([0, 2, 3, 5])
 ocp.constraints.idxsh_e = np.array([0, 1, 2])
-for suffix, weights in (('_0', [1000.0, 1000.0, 1000.0, 10000.0, 1000.0, 10000.0, 100.0]),
+for suffix, weights in (('_0', [1000.0, 1000.0, 1000.0, 10000.0, 1000.0, 100.0]),
                         ('', [1000.0, 1000.0, 10000.0, 100.0]),
                         ('_e', [1000.0, 1000.0, 10000.0])):
     for penalty in ('Zl', 'Zu', 'zl', 'zu'):
@@ -326,7 +303,7 @@ for suffix, weights in (('_0', [1000.0, 1000.0, 1000.0, 10000.0, 1000.0, 10000.0
 ocp.constraints.x0 = np.zeros(7)
 
 # Online-parametrit
-ocp.parameter_values = np.array([3.0, 0.15, 0.0, 0.0, 0.0, 200.0, 0.0, 0.0, 0.0])
+ocp.parameter_values = np.array([3.0, 0.15, 0.0, 0.0, 0.0, 200.0])
 
 # Aika-askel
 ocp.solver_options.tf = N * dt

@@ -23,8 +23,8 @@ struct CarModel : s::DynamicsModel<6, 2> {
     double rollingResistance = 0.45;   // [m/s^2]
     double quadraticDrag = 0.04;       // [1/m]
     double maxSteer = 0.65;            // [rad]
-    // Servon aikavakio [s]. Huom: kopio Gazebon servosta (gazebo/make_world.py:
-    // 1 / STEER_P_GAIN); pidä samana. Sama arvo on acados.py:ssä (steer_time_constant).
+    // Servon aikavakio [s]. Nämä parametrit ovat myös constants.py:ssä (solveri, Gazebo);
+    // model_consistency tarkistaa, että arvot ovat samat.
     double steerTimeConstant = 0.1;
 
     // Vierintä- ja ilmanvastus nopeudella v [m/s^2]. Vierintävastus pehmennetty nollan lähellä.

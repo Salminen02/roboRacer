@@ -1,60 +1,84 @@
-# MPC:n mittausajo
+# MPCC-säätimen muotoilu
 
-Solveri, grafiikka, vertailu ja Gazebo käyttävät samaa rataa: CSV-tiedosto
-`tracks/<nimi>.csv` (`tracklib.py`, ks. `docs/ARCHITECTURE.md` -> Radat). Solverin
-generointi sisällyttää radan sen C-koodiin build-hakemistoon. Rata valitaan
-CMake-muuttujalla `RR_TRACK`; sen vaihtaminen generoi ja kääntää solverin uudelleen.
-Huom: alla oleva teksti on osin vanhentunut (make, leveyskaava); ajantasainen käyttö:
-`sim.yaml` ja `check.sh`.
+Model predictive contouring control: säädin etenee rataa pitkin mahdollisimman nopeasti ja
+valitsee itse ajolinjan radan leveyden sisältä. Toteutus: `src/robot/controller/acados.py`
+(ongelma, CasADi + acados) ja `controller.cpp` (ajoitus, parametrit, virhetilanteet). Arvot
+ovat koodin arvoja 2026-12-15; koodi on lähde, jos ne eroavat.
 
-Generoi ratkaisija ja käännä graafinen simulaattori komennolla `make`. Acadosin
-asennuskansion voi tarvittaessa antaa muodossa `make ACADOS_DIR=/polku/acadosiin`.
-Generointiin tarvitaan kyseiseen acados-asennukseen sopiva `acados_template`,
-CasADi, NumPy, SciPy ja Matplotlib.
+## Tila, ohjaus ja parametrit
 
-Ilman grafiikkaa ajettava vertailu:
+| | Muuttujat |
+|---|---|
+| Tila (7) | taka-akselin paikka x, y [m], suunta ψ, servon asetusarvo δ, nopeus v, pyörien kulma δ_s, etenemismuuttuja θ |
+| Ohjaus (3) | kiihtyvyys a [m/s²], asetusarvon muutosnopeus δ̇ [rad/s], etenemisnopeus θ̇ |
+| Parametrit (6) | etenemisen paino q, radan marginaali [m], vastustajan ennustettu paikka x, y, turvaetäisyys [m], suurin nopeus [m/s] |
 
-```sh
-make benchmark
-./mpc_benchmark 100 ajo.csv
+Parametrit annetaan ajon aikana joka horisonttiaskeleelle. Rata on leivottu solveriin, joten
+toinen rata vaatii uuden buildin (`RR_TRACK`). Kaarenpituus s = 8.83 m · θ (kiinteä skaala, ks.
+`PROGRESS_SCALE`).
+
+## Malli
+
+Kinemaattinen polkupyörämalli taka-akselilla, L = 0.30 m, servon viive τ = 0.1 s:
+
+```
+ẋ = v cos ψ      ẏ = v sin ψ      ψ̇ = v tan(δ_s) / L
+v̇ = a − 0.45 v²/(v² + 0.01) − 0.04 v²
+δ̇ = ohjaus       δ̇_s = (δ − δ_s) / τ
 ```
 
-Ensimmäinen argumentti on simulaation kesto sekunteina ja toinen valinnainen
-CSV-lokitiedosto. Yhteenveto näyttää kierrosajat, suurimman keskiviivapoikkeaman,
-sivuttaiskiihtyvyyden, rajanylitysten näytemäärät sekä ratkaisujen virheet ja
-suurimman ohjauslaskennan ajan. Ensimmäinen kierros sisältää lähdön paikaltaan.
-Keskiviivan etäisyys kuvaa auton keskipistettä, ei koko auton korin pysymistä radalla.
-Kolmas valinnainen argumentti `offset` aloittaa kolme metriä keskiviivasta
-nopeudella 8 m/s: `./mpc_benchmark 100 offset.csv offset`.
+Malli ei tunne renkaiden luistoa. Pito otetaan huomioon kiihtyvyysrajoilla.
+`tools/model_consistency` vertaa mallia simulaattorin `CarModel`iin.
 
-MPC ennakoi 5 sekuntia ja ohjaa 50 ms:n välein. Etenemisen palkkio ohjaa
-hakemaan nopeaa ajolinjaa; poikittaisvirheen ja ohjausnopeuden kustannukset
-rauhoittavat liikettä. Radan puolileveys vaihtelee kahden siniaallon sekä
-kierroksen puoliväliin sijoitetun paikallisen Gaussin muotoisen kavennuksen mukaan;
-keskipisteelle sallittu poikkeama on puolileveys miinus 0,1 metriä nykyisellä
-`maxPathDistance`-asetuksella (6,9 m nimellisellä 7 m:n puolileveydellä).
-Tämä marginaali ei takaa auton korin pysymistä radalla. Sivuttaiskiihtyvyyden
-tavoiteraja on 9 m/s². Molemmat
-rajat ovat pehmeitä, joten optimointi voi ylittää ne ja ylitykset on tarkistettava
-mittausajosta. Ratkaisimen virheessä auto jarruttaa ja ennustereitti poistetaan.
+## Kustannus
 
-Graafisessa simulaattorissa on kaksi autoa, joilla on omat solveri-instanssit
-ja eri lähtöpisteet. Autokohtaisia nopeusrajoja, etenemisen palkkiota ja
-turvaetäisyyttä voi muokata `carSettings`-taulukosta tiedostossa
-`src/simulation/sim.cpp`. Kumpikin solveri käyttää vastustajan edellistä
-ennustetta, joka kohdistetaan nykyhetkeen ja siirretään vastaamaan mitattua
-sijaintia. Ennusteen lopun yli jatketaan sen viimeisellä nopeusvektorilla.
-Jos ennustetta ei ole tai se on yli 0,2 sekuntia vanha, käytetään vastustajan
-nykyisen sijainnin, suunnan ja nopeuden mukaista suoraviivaista ennustetta.
-Ennustepisteissä sovellettava keskipisteiden etäisyysrajoite on pehmeä, kuten
-radan reuna ja sivuttaiskiihtyvyys; nopeusraja on kova. Ympyrät kuvaavat
-vastustajien tämänhetkisiä sijainteja. Törmäysfysiikkaa ei mallinneta, eikä
-rajoite takaa törmäysten välttämistä: se voidaan ylittää, ennuste voi poiketa
-todellisesta liikkeestä, ja törmäys voi tapahtua ennustepisteiden välissä.
-Simulaation 100 Hz:n päivitysaika, sen suurin arvo ja yli 10 ms:n päivitysten
-määrä näkyvät ruudulla. Molemmat solverit ratkaistaan peräkkäin 20 Hz:n välein;
-päivitysaika ei sisällä piirtämistä tai säikeen odotusta.
+Vertailupiste radalla määräytyy θ:sta. e_l on auton poikkeama siitä radan suunnassa ja e_c
+sivusuunnassa.
 
-Simulaattorissa on kinemaattinen polkupyörämalli: se ei mallinna renkaiden luistoa,
-pidon vaihtelua tai jousitusta. Tulokset koskevat tätä simulaattoria eivätkä todista
-turvallisuutta tai suorituskykyä oikeassa ralliautossa.
+```
+askel:  4 e_l² + 0.25 e_c² − q ṡ + 0.04 a² + 0.5 δ̇²
+loppu:  4 e_l² + 0.25 e_c² − 20 θ
+```
+
+q = 1 on rauhallinen ajo lähellä keskiviivaa, q = 8 kilpa-ajo.
+
+## Rajoitteet
+
+| Rajoite | Raja | Pehmeä |
+|---|---|---|
+| Radan käytävä | reunat − marginaali 0.15 m (auton puolikas leveys) | kyllä |
+| Eteneminen | ṡ (1 − n κ) ≤ v cos(ψ − ψ_rata) | vain 1. askel |
+| Sivukiihtyvyys v² tan(δ_s) / L | ± 7 m/s² | kyllä |
+| Pitoympyrä a² + a_y² | ≤ 8.5² | kyllä |
+| Etäisyys vastustajan ennusteeseen | ≥ turvaetäisyys (0 = pois) | kyllä |
+| Nopeus | ≤ parametri | vain 1. askel |
+| Kiihtyvyys | −4 … 4 m/s² | ei |
+| Ohjauksen muutosnopeus, asetusarvo | ± 1 rad/s, ± 0.65 rad | ei |
+
+Pehmeitä rajoja voi rikkoa sakolla, joten ylitykset tarkistetaan ajon mittareista.
+Kiihtyvyysrajat haettiin dynaamisella fysiikalla (`--dynamic`) radalla random22. Hairpinillä ne
+ovat estimaattorin kanssa liian kovat (avoin ongelma, ks. `docs/ARCHITECTURE.md`).
+
+## Ratkaisu
+
+- Horisontti 100 × 0.05 s = 5 s, ratkaisu 20 Hz, ohjaus pidetään ratkaisujen välillä.
+- SQP-RTI (yksi iteraatio / ratkaisu), HPIPM, RK4, Levenberg–Marquardt 10. Edellinen ratkaisu
+  siirrettynä askeleella on seuraavan alkuarvaus.
+- Jos solveri epäonnistuu: auto jarruttaa −4 m/s², pyörät käännetään suoraan ja seuraava
+  ratkaisu aloitetaan nykytilasta.
+
+## Kaksi autoa
+
+Graafisessa simulaatiossa (`src/simulation/sim.cpp`) kummallakin autolla on oma solveri. Kumpikin
+saa toisen ennustetun reitin, joka siirretään mitattuun paikkaan. Yli 0.2 s vanhan ennusteen
+tilalla käytetään suoraviivaista liikettä. Törmäyksiä ei mallinneta, eikä pehmeä rajoite takaa,
+etteivät autot osu toisiinsa. Varsinaista ohituslogiikkaa ei ole.
+
+Aiemmin ongelmassa oli myös kova turvaetäisyys vastustajan mitattuun paikkaan. Se teki ongelmasta
+ratkeamattoman, kun auto oli jo rajan sisällä, joten se oli pois käytöstä ja poistettiin 2026-12-15.
+
+## Mittaaminen
+
+`build/mpc_benchmark` ajaa yhden auton ilman grafiikkaa ja tulostaa kierrosajat, rajojen
+ylitykset ja solverin virheet. `tools/min_time_line.py` laskee vertailuksi nopeimman mahdollisen
+kierroksen samalla mallilla ja rajoilla.

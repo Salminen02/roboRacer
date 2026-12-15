@@ -5,7 +5,7 @@
 // Malli: Hokuyo UST-10LX (F1TENTH-auton vakiolidar): 270°, 1081 sädettä (0.25°), 40 Hz,
 // 0.06–10 m. Säteet ovat järjestyksessä vastapäivään: kulma_i = angleMin + i·angleStep
 // auton koordinaatistossa (0 = eteenpäin, + = vasemmalle), kuten sensor_msgs/LaserScan.
-// Huom: arvot on kopioitu gazebo/make_world.py:hin (LIDAR_*); pidä samana.
+// Gazebon lidar käyttää constants.py:n arvoja; model_consistency tarkistaa, että ne ovat samat.
 //
 // Kiinnitys: mountOffset metriä TAKA-AKSELIN edellä auton keskilinjalla (= base_link + 0.10 m).
 // Korkeutta ei mallinneta 2D:ssä; Gazebossa lidar on 0.16 m korkeudella, seinät 0.30 m.

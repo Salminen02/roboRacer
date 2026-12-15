@@ -14,6 +14,7 @@
 //      δ = atan(2 L y / d²) taka-akselin koordinaatistossa.
 // Nopeus: speed, pienennetään jyrkässä ohjauksessa (cornerSpeed, kun |δ| > 0.25 rad).
 
+#include "../car_model.hpp"
 #include "../localization/lidar.hpp"
 
 #include <algorithm>
@@ -27,8 +28,8 @@ struct GapFollowerConfig {
     double bubble = 0.35;      // [m] auton puolileveys (0.15) + marginaali
     double disparity = 0.3;    // [m]
     double lookahead = 2.0;    // [m]
-    double wheelbase = 0.30;   // [m]
-    double maxSteer = 0.65;    // [rad]
+    double wheelbase = CarModel{}.wheelbase;  // [m]
+    double maxSteer = CarModel{}.maxSteer;    // [rad]
 };
 
 struct DriveCommand {

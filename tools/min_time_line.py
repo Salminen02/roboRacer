@@ -2,7 +2,7 @@
 
     .venv/bin/python tools/min_time_line.py [--build build] [-o line.csv]
     .venv/bin/python tools/min_time_line.py --compare ajo.csv --plot vertailu.png
-        (ajo.csv: build/mpc_benchmark 30 ajo.csv normal 8)
+        (ajo.csv: build/mpc_benchmark --progress-weight 8 --csv ajo.csv)
 
 Tarkoitus: MPC:n linjaa ei voi arvioida ilman tietoa siitä, mikä olisi mahdollista. Tämä
 ratkaisee koko kierroksen kerralla (offline, IPOPT), jolloin tulos on alaraja kierrosajalle
@@ -12,7 +12,6 @@ pehmeät rajat), mutta suuret erot mutkissa kertovat, missä MPC:n linja on huon
 Malli = acados.py:n car_ode (ja CarModel, car_model.hpp), samat vakiot:
   kinemaattinen polkupyörämalli taka-akselin keskipisteelle, ohjausservo 1. kertaluvun
   viiveellä (steer seuraa asetusarvoa delta, τ = 0.1 s), vierintävastus ja ilmanvastus.
-  Huom: kopiot vakioista (acados.py): pidä samana.
 Rajat kuten acados.py:ssä, mutta kaikki kovina (MPC:ssä osa pehmeitä):
   a ∈ [-4, 4] m/s², d_delta ∈ [-1, 1] rad/s, |delta|, |steer| ≤ 0.65 rad,
   |a_lat| = |v² tan(steer) / L| ≤ --alat (7), a² + a_lat² ≤ --total² (8.5²),
@@ -43,15 +42,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import tracklib  # noqa: E402
+from constants import (  # noqa: E402
+    MAX_ACCEL, MAX_BRAKE, MAX_LATERAL_ACCEL, MAX_STEER, MAX_STEER_RATE, MAX_TOTAL_ACCEL, QUADRATIC_DRAG,
+    ROLLING_RESISTANCE, STEER_TIME_CONSTANT, WHEELBASE)
 
-# --- Mallin vakiot. Huom: kopio acados.py:stä (car_ode ja rajat); pidä samana. ---
-WHEELBASE = tracklib.WHEELBASE   # 0.30 m
-STEER_TIME_CONSTANT = 0.1        # [s]
-ROLLING_RESISTANCE = 0.45        # [m/s²], v²/(v²+0.01) pehmentää nollanopeudessa
-QUADRATIC_DRAG = 0.04            # [1/m]
-MAX_ACCEL, MAX_BRAKE = 4.0, -4.0  # [m/s²]
-MAX_STEER_RATE = 1.0             # [rad/s] asetusarvon muutosnopeus
-MAX_STEER = 0.65                 # [rad]
 MIN_SPEED = 0.5                  # [m/s] vain numeriikkaa varten (ṡ > 0); lentävä kierros ei hidastu näin
 
 
@@ -211,8 +205,8 @@ def main():
                         help="build-hakemisto, jonka rata (track_path.txt) käytetään")
     parser.add_argument("--track", type=Path, help="rata (CSV); ohittaa --buildin")
     parser.add_argument("-n", "--intervals", type=int, default=400, help="diskretointivälit / kierros")
-    parser.add_argument("--alat", type=float, default=7.0, help="sivukiihtyvyysraja [m/s²] (acados.py max_lateral_accel)")
-    parser.add_argument("--total", type=float, default=8.5, help="pitoympyrä [m/s²] (acados.py max_total_accel)")
+    parser.add_argument("--alat", type=float, default=MAX_LATERAL_ACCEL, help="sivukiihtyvyysraja [m/s²] (oletus constants.py)")
+    parser.add_argument("--total", type=float, default=MAX_TOTAL_ACCEL, help="pitoympyrä [m/s²] (oletus constants.py)")
     parser.add_argument("--margin", type=float, default=0.15, help="marginaali reunoista [m] (controller.hpp trackMargin)")
     parser.add_argument("-o", "--output", type=Path, help="optimaalinen linja CSV:ksi")
     parser.add_argument("--compare", type=Path, help="mpc_benchmarkin CSV (vähintään 2 kierrosta)")

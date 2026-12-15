@@ -32,6 +32,13 @@ inline Pose2D inverse(const Pose2D& a)
 // b a:n koordinaatistossa: a ⊕ between(a, b) = b.
 inline Pose2D between(const Pose2D& a, const Pose2D& b) { return compose(inverse(a), b); }
 
+// Sama suunta, paikka d metriä eteenpäin: taka-akseli -> base_link d = SensorSpec::poseOffset,
+// base_link -> taka-akseli −poseOffset.
+inline Pose2D moveForward(const Pose2D& a, double d)
+{
+    return {a.x + d * std::cos(a.yaw), a.y + d * std::sin(a.yaw), a.yaw};
+}
+
 // Piste p (asennon koordinaatistossa) maailmaan.
 inline Point2D transform(const Pose2D& a, const Point2D& p)
 {

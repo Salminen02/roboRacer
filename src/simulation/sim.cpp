@@ -9,12 +9,11 @@ struct CarSettings {
     double maxSpeed;
     double progressWeight;
     double safetyRadius;
-    double hardSafetyRadius;
 };
 
 constexpr std::array<CarSettings, 2> carSettings{{
-    {5.2, 8.0, 0.60, 0.40},
-    {5.0, 8.0, 0.60, 0.40},
+    {5.2, 8.0, 0.60},
+    {5.0, 8.0, 0.60},
 }};
 }
 
@@ -92,7 +91,6 @@ void Simulation::reset()
         controllers[index]->maxSpeed = carSettings[index].maxSpeed;
         controllers[index]->progressWeight = carSettings[index].progressWeight;
         controllers[index]->safetyRadius = carSettings[index].safetyRadius;
-        controllers[index]->hardSafetyRadius = carSettings[index].hardSafetyRadius;
     }
     predictionTimes = {};
     time = 0.0;

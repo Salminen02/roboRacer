@@ -33,14 +33,15 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from constants import (  # noqa: E402
+    GYRO_BIAS, GYRO_NOISE, LIDAR_ANGLE, LIDAR_BEAMS, LIDAR_MOUNT_OFFSET, LIDAR_NOISE, LIDAR_RANGE_MAX,
+    LIDAR_RANGE_MIN, LIDAR_RATE, MAX_STEER, WALL_HEIGHT, WALL_OFFSET, WALL_SEGMENTS, WALL_THICKNESS, WHEELBASE,
+    WHEEL_RADIUS)
 from tracklib import load_track  # noqa: E402
 
-# --- Auton mitat (pidä samana kuin CarModel: wheelbase, maxSteer) ---
-WHEELBASE = 0.30
+# --- Auton mitat (vain Gazebossa; yhteiset constants.py:ssä) ---
 TRACK_WIDTH = 0.24          # vasemman ja oikean pyörän keskiöiden väli
-WHEEL_RADIUS = 0.05
 WHEEL_WIDTH = 0.04
-MAX_STEER = 0.65
 CHASSIS = (0.45, 0.20, 0.06)  # pituus, leveys, korkeus [m]
 CHASSIS_MASS = 3.0
 WHEEL_MASS = 0.15
@@ -51,24 +52,9 @@ STEER_MASS = 0.05
 # --steer-gain muuttaa vain Gazeboa, ei säädintä.
 STEER_P_GAIN = 10.0
 BOUNDARY_SEGMENTS = 300       # radan reunaviivan palat / reuna
-# IMU:n gyron kohina. Huom: kopio SensorSpecistä (src/robot/estimator/sensors.hpp:
-# gyroNoise, gyroBias); pidä samana. gz arpoo biaksen etumerkin satunnaisesti.
-GYRO_NOISE = 0.01   # [rad/s]
-GYRO_BIAS = 0.02    # [rad/s]
+# Huom: gz arpoo gyron biaksen (GYRO_BIAS) etumerkin satunnaisesti.
 SENSOR_RATE = 100   # [Hz] IMU ja pyörien nopeudet
-# Seinät. Huom: kopio track_walls.hpp:stä (walls::wallOffset, segmentsPerSide, thickness,
-# height); pidä samana, muuten partikkelisuotimen kartta ei vastaa Gazebon seiniä.
-WALL_OFFSET = 0.3      # [m] radan reunasta
-WALL_SEGMENTS = 300    # palaa / puoli
-WALL_THICKNESS = 0.10  # [m]
-WALL_HEIGHT = 0.30     # [m]
-# Lidar. Huom: kopio LidarSpecistä (src/robot/localization/lidar.hpp); pidä samana.
-LIDAR_BEAMS = 1081
-LIDAR_ANGLE = 2.356194490192345  # [rad] ±135°
-LIDAR_RANGE = (0.06, 10.0)       # [m]
-LIDAR_RATE = 40                  # [Hz]
-LIDAR_NOISE = 0.02               # [m]
-LIDAR_FORWARD = 0.10             # [m] base_linkin edellä (= 0.25 m taka-akselin edellä, mountOffset)
+LIDAR_FORWARD = LIDAR_MOUNT_OFFSET - WHEELBASE / 2  # [m] base_linkin edellä
 LIDAR_UP = 0.08                  # [m] base_linkin yläpuolella (0.16 m maasta)
 
 
@@ -138,7 +124,7 @@ def car_model(steer_gain=STEER_P_GAIN):
           <lidar>
             <scan><horizontal><samples>{LIDAR_BEAMS}</samples><resolution>1</resolution>
               <min_angle>{-LIDAR_ANGLE}</min_angle><max_angle>{LIDAR_ANGLE}</max_angle></horizontal></scan>
-            <range><min>{LIDAR_RANGE[0]}</min><max>{LIDAR_RANGE[1]}</max><resolution>0.01</resolution></range>
+            <range><min>{LIDAR_RANGE_MIN}</min><max>{LIDAR_RANGE_MAX}</max><resolution>0.01</resolution></range>
             <noise><type>gaussian</type><mean>0</mean><stddev>{LIDAR_NOISE}</stddev></noise>
           </lidar>
         </sensor>

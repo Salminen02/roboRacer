@@ -4,7 +4,7 @@
 //   anturi            oikea auto                     tässä
 //   gyro (yaw rate)   IMU                            Gazebo: IMU-sensori; oma sim: SimulatedSensors
 //   pyörien nopeus    VESC (moottorin kierrokset)    Gazebo: takapyörien nivelnopeus; oma sim: v + kohina
-//   paikka + suunta   lidar-paikannus (partikkelisuodin)  molemmissa: tosipaikka + kohina
+//   paikka + suunta   lidar (ParticleFilter)         sama suodin; vaihtoehtona tosipaikka + kohina (vertailu)
 //
 // Koordinaatistot ja vertailupisteet:
 //   - Gyro mittaa kulmanopeutta z-akselin ympäri [rad/s]; sama joka pisteessä jäykässä kappaleessa.
@@ -13,8 +13,8 @@
 //   - Paikannus antaa base_linkin (auton keskipiste) paikan maailmassa: se on
 //     poseOffset = L/2 taka-akselin edellä. Estimaattori ottaa siirron huomioon mittausmallissa.
 //
-// SensorSpec on ainoa paikka, jossa kohinatasot määritellään. Huom: Gazebon IMU:n kohina
-// asetetaan SDF:ssä (gazebo/make_world.py), ja arvot on kopioitu sinne käsin.
+// Gazebon IMU:n kohina asetetaan SDF:ssä (gazebo/make_world.py) constants.py:n arvoista;
+// model_consistency tarkistaa, että ne ovat samat kuin SensorSpecissä.
 
 #include "../car_model.hpp"
 
@@ -28,7 +28,7 @@ struct SensorSpec {
     double posNoise = 0.03;         // [m]   paikannuksen paikka, per akseli
     double yawNoise = 0.02;         // [rad] paikannuksen suunta
     double poseRate = 20.0;         // [Hz]  paikannuksen tahti (gyro ja pyörät: joka ohjausaskel)
-    double poseOffset = 0.15;       // [m]   base_link taka-akselin edellä (= wheelbase / 2)
+    double poseOffset = 0.5 * CarModel{}.wheelbase;  // [m] base_link taka-akselin edellä
 };
 
 // Mittaukset yhdeltä ohjausaskeleelta. Paikannus vain osalla askelista (hasPose).
@@ -45,14 +45,8 @@ public:
     explicit SimulatedSensors(SensorSpec spec = {}, unsigned seed = 1) : spec_(spec), rng_(seed) {}
 
     // Lukemat todellisesta tilasta. Kutsutaan kerran askeleella (dt = askeleen pituus).
-    // Kinemaattinen malli: kiertymisnopeus v tan(steer) / L, pyörä = kori.
-    SensorReadings read(const CarModel& model, const CarModel::State& x, double dt)
-    {
-        return read(x, x[CarModel::v] * std::tan(x[CarModel::steer]) / model.wheelbase, x[CarModel::v], dt);
-    }
-
-    // Yleinen: todellinen kiertymisnopeus [rad/s] ja takapyörien kehänopeus [m/s] annetaan
-    // (dynaamisessa mallissa renkaat luistavat, ks. Robot::yawRate, Robot::wheelSpeed).
+    // Todellinen kiertymisnopeus [rad/s] ja takapyörien kehänopeus [m/s] annetaan erikseen,
+    // koska renkaat voivat luistaa (Robot::yawRate, Robot::wheelSpeed).
     SensorReadings read(const CarModel::State& x, double trueYawRate, double trueWheelSpeed, double dt)
     {
         SensorReadings r;

@@ -5,8 +5,8 @@
 // avoimessa tilassa askelia tarvitaan vähän (tyypillisesti 5–20 / säde).
 //
 // Koordinaatit: solu (ix, iy) kattaa alueen [originX + ix·res, +res) × [originY + iy·res, +res).
-// Kartta rakennetaan seinäjanoista (track_walls.hpp). Oikeassa autossa kartta tulisi
-// SLAMista (map_server: PGM + YAML); silloin tarvitaan vain toinen rakentaja.
+// Kartta rakennetaan seinäjanoista (fromWalls, track_walls.hpp) tai luetaan SLAMin
+// map_server-tiedostosta (fromMapServer, PGM + YAML).
 
 #include "distance_transform.hpp"
 #include "track_walls.hpp"

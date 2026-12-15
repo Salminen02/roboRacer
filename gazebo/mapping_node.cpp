@@ -30,7 +30,10 @@
 
 #include "robot/estimator/sensors.hpp"
 #include "robot/mapping/gap_follower.hpp"
+#include "robot/localization/pose_error.hpp"
+#include "robot/localization/pose_history.hpp"
 #include "robot/slam/slam.hpp"
+#include "ros_convert.hpp"
 #include "track.hpp"
 
 #include <geometry_msgs/msg/twist.hpp>
@@ -85,8 +88,7 @@ private:
     {
         const double x = declare_parameter("initial_x", 0.0), y = declare_parameter("initial_y", 0.0);
         const double yaw = declare_parameter("initial_yaw", 0.0);
-        const double d = SensorSpec{}.poseOffset;
-        return {x - d * std::cos(yaw), y - d * std::sin(yaw), yaw};
+        return moveForward({x, y, yaw}, -SensorSpec{}.poseOffset);
     }
 
     GapFollowerConfig driverConfig()
@@ -123,15 +125,9 @@ private:
     void onScan(const sensor_msgs::msg::LaserScan& m)
     {
         if (done_ || !gyroBias_) return;
-        const LidarSpec spec;
-        if (static_cast<int>(m.ranges.size()) != spec.beams || std::abs(m.angle_min - spec.angleMin) > 1e-3 ||
-            std::abs(m.angle_increment - spec.angleStep) > 1e-5) {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Pyyhkäisy ei vastaa LidarSpeciä; hylätään");
-            return;
-        }
-        LidarScan scan;
-        scan.stamp = rclcpp::Time(m.header.stamp).seconds();
-        scan.ranges.assign(m.ranges.begin(), m.ranges.end());
+        const auto converted = toLidarScan(m, *this);
+        if (!converted) return;
+        const LidarScan& scan = *converted;
 
         // Odometria pyyhkäisyhetkeen asti. Näyte kattaa välin (t − dt, t]; rajan ylittävä
         // näyte jaetaan: alkuosa nyt, loppuosa jää jonoon.
@@ -159,7 +155,7 @@ private:
             // Diagnostiikka simulaatiossa: viimeisimmän avainkehyksen virhe (ennen lopullista optimointia).
             const int k = slam_.keyframes() - 1;
             if (k % 20 == 0)
-                if (const auto q = truthAt(scan.stamp)) {
+                if (const auto q = truth_.at(scan.stamp)) {
                     const Pose2D& p = slam_.keyframePose(k);
                     RCLCPP_INFO(get_logger(), "avainkehys %d: virhe %.3f m, kulma %.4f rad, sulkemisia %d", k,
                                 std::hypot(p.x - q->x, p.y - q->y), wrapAngle(p.yaw - q->yaw), slam_.loopClosures());
@@ -171,20 +167,14 @@ private:
 
     void onTruth(const nav_msgs::msg::Odometry& m)
     {
-        const auto& q = m.pose.pose.orientation;
-        const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-        const double d = SensorSpec{}.poseOffset;  // base_link -> taka-akseli
-        truth_.push_back({rclcpp::Time(m.header.stamp).seconds(),
-                          {m.pose.pose.position.x - d * std::cos(yaw), m.pose.pose.position.y - d * std::sin(yaw), yaw}});
-        // Seinävara kuten mapping_lap: seinän pinta 0.25 m radan reunasta.
-        const Pose2D& p = truth_.back().pose;
-        if (log_) log_ << "T " << truth_.back().t << ' ' << p.x << ' ' << p.y << ' ' << p.yaw << '\n';
+        const double t = rclcpp::Time(m.header.stamp).seconds();
+        const Pose2D p = moveForward(toPose2D(m.pose.pose), -SensorSpec{}.poseOffset);  // base_link -> taka-akseli
+        truth_.push(t, p);
+        if (log_) log_ << "T " << t << ' ' << p.x << ' ' << p.y << ' ' << p.yaw << '\n';
         trackS_ = track::project(p.x, p.y, trackS_);
-        const double e = track::lateral(p.x, p.y, trackS_);
-        const track::Sample s = track::evaluate(trackS_);
-        const double clearance = std::min(s.widthLeft + 0.25 - e, s.widthRight + 0.25 + e);
+        const double clearance = walls::clearance(p.x, p.y, trackS_);
         minWallClearance_ = std::min(minWallClearance_, clearance);
-        if (clearance < 0.10) ++collisionSamples_;
+        if (clearance < 0.10) ++collisionSamples_;  // auton puolileveys ~0.10 m
     }
 
     void publish(const DriveCommand& cmd)
@@ -193,21 +183,6 @@ private:
         out.linear.x = cmd.speed;
         out.angular.z = cmd.speed * std::tan(cmd.steer) / GapFollowerConfig{}.wheelbase;
         cmdPub_->publish(out);
-    }
-
-    // Tosiasento hetkellä t (lineaarinen interpolointi historiasta).
-    std::optional<Pose2D> truthAt(double t) const
-    {
-        for (size_t i = 1; i < truth_.size(); ++i) {
-            if (truth_[i].t < t) continue;
-            const auto& a = truth_[i - 1];
-            const auto& b = truth_[i];
-            if (a.t > t) return std::nullopt;
-            const double w = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0.0;
-            return Pose2D{a.pose.x + w * (b.pose.x - a.pose.x), a.pose.y + w * (b.pose.y - a.pose.y),
-                          wrapAngle(a.pose.yaw + w * wrapAngle(b.pose.yaw - a.pose.yaw))};
-        }
-        return std::nullopt;
     }
 
     void finish(const char* reason)
@@ -219,27 +194,17 @@ private:
         slam_.optimize(30);
         const bool written = writeMapServer(slam_.buildMap(), mapPath_);
 
-        double sumSq = 0.0, maxError = 0.0, sumSqYaw = 0.0;
-        int samples = 0;
-        for (int k = 0; k < slam_.keyframes(); ++k) {
-            const auto q = truthAt(keyframeStamps_[k]);
-            if (!q) continue;
-            const Pose2D& p = slam_.keyframePose(k);
-            const double e = std::hypot(p.x - q->x, p.y - q->y);
-            sumSq += e * e;
-            sumSqYaw += std::pow(wrapAngle(p.yaw - q->yaw), 2);
-            maxError = std::max(maxError, e);
-            ++samples;
-        }
-        const int n = std::max(1, samples);
+        PoseErrorStats error;
+        for (int k = 0; k < slam_.keyframes(); ++k)
+            if (const auto q = truth_.at(keyframeStamps_[k])) error.add(slam_.keyframePose(k), *q);
         std::cout << std::fixed << std::setprecision(3) << "mapping_done reason=\"" << reason
                   << "\" simulated=" << (lastImu_ ? *lastImu_ - *startTime_ : 0.0) << " s track=" << track_data::name
                   << '\n'
                   << "keyframes=" << slam_.keyframes() << " loop_closures=" << closures
                   << " gyro_bias_est=" << gyroBias_.value_or(0.0) << " rad/s\n";
-        if (samples > 0)
-            std::cout << "slam_rms_pos=" << std::sqrt(sumSq / n) << " m slam_max_pos=" << maxError
-                      << " m slam_rms_yaw=" << std::sqrt(sumSqYaw / n) << " rad truth_samples=" << samples << '\n'
+        if (error.samples() > 0)
+            std::cout << "slam_rms_pos=" << error.rms() << " m slam_max_pos=" << error.max()
+                      << " m slam_rms_yaw=" << error.rmsYaw() << " rad truth_samples=" << error.samples() << '\n'
                       << "min_wall_clearance=" << minWallClearance_ << " m collisions=" << collisionSamples_ << '\n';
         std::cout << (written ? "map=" : "MAP WRITE FAILED: ") << mapPath_ << std::endl;
         rclcpp::shutdown();
@@ -247,10 +212,6 @@ private:
 
     struct OdometrySample {
         double t, dt, speed, yawRate;
-    };
-    struct TruthSample {
-        double t;
-        Pose2D pose;
     };
 
     GapFollower driver_;
@@ -264,10 +225,9 @@ private:
     double speed_ = 0.0;
     std::deque<OdometrySample> pending_;
     std::vector<double> keyframeStamps_;
-    std::vector<TruthSample> truth_;  // koko ajo (~100 Hz × 2 min)
+    PoseHistory truth_;  // taka-akseli, koko ajo (~100 Hz × 2 min)
     double trackS_ = 0.0, minWallClearance_ = 1e9;
     int collisionSamples_ = 0;
-    int scans_ = 0;
     bool done_ = false;
     std::ofstream log_;
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmdPub_;

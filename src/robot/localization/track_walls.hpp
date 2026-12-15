@@ -5,19 +5,20 @@
 //
 // Sama geometria kolmessa paikassa:
 //   - Gazebon seinät (gazebo/make_world.py, Pythonilla samasta splinestä)
-//     Huom: WALL_OFFSET ja WALL_SEGMENTS on kopioitu sinne; pidä samana.
+//     Mitat constants.py:stä; model_consistency tarkistaa, että ne vastaavat tätä.
 //   - SimulatedLidar (oma simulaatio): säteet leikataan näitä janoja vasten
 //   - OccupancyMap: partikkelisuotimen kartta rasteroidaan näistä
 // Koordinaatisto: radan / maailman (x, y) metreinä.
 
 #include "../../track.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace walls {
 
-// [m] seinän etäisyys radan reunasta. Huom: kopio tracklib.py:ssä (WALL_OFFSET,
-// WALL_THICKNESS), joka tarkistaa, ettei sisäseinä mene ristiin tiukassa kaarteessa
+// [m] seinän etäisyys radan reunasta. tracklib.py tarkistaa, ettei sisäseinä mene ristiin
+// tiukassa kaarteessa
 // (random22: sisäseinän pienin säde 0.14 m kohdassa s ≈ 28 m).
 constexpr double wallOffset = 0.3;
 constexpr int segmentsPerSide = 300;  // seinän palat / puoli (Gazebossa yksi laatikko / pala)
@@ -40,6 +41,15 @@ inline std::vector<Segment> segments()
         for (int i = 0; i < segmentsPerSide; ++i) out.push_back({point(i), point(i + 1)});
     }
     return out;
+}
+
+// Pisteen (x, y) etäisyys lähimmän seinän pintaan [m], s = pisteen projektio (track::project).
+inline double clearance(double x, double y, double s)
+{
+    constexpr double surface = wallOffset - thickness / 2;  // radan reunasta
+    const double e = track::lateral(x, y, s);
+    const track::Sample sample = track::evaluate(s);
+    return std::min(sample.widthLeft + surface - e, sample.widthRight + surface + e);
 }
 
 }  // namespace walls

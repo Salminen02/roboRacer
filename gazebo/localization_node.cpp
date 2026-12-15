@@ -27,6 +27,7 @@
 
 #include "robot/estimator/sensors.hpp"
 #include "robot/localization/particle_filter.hpp"
+#include "ros_convert.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -48,8 +49,7 @@ public:
         // Alkupaikka base_linkille -> taka-akselille (partikkelien vertailupiste).
         const double x = declare_parameter("initial_x", 0.0), y = declare_parameter("initial_y", 0.0);
         const double yaw = declare_parameter("initial_yaw", 0.0);
-        const double d = SensorSpec{}.poseOffset;
-        pf_.initialize({x - d * std::cos(yaw), y - d * std::sin(yaw), yaw});
+        pf_.initialize(moveForward({x, y, yaw}, -SensorSpec{}.poseOffset));
 
         const auto qos = rclcpp::SensorDataQoS();
         posePub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/pose", qos);
@@ -97,34 +97,24 @@ private:
 
     void onScan(const sensor_msgs::msg::LaserScan& m)
     {
-        const LidarSpec spec;
-        if (static_cast<int>(m.ranges.size()) != spec.beams || std::abs(m.angle_min - spec.angleMin) > 1e-3 ||
-            std::abs(m.angle_increment - spec.angleStep) > 1e-5) {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                                 "Pyyhkäisy ei vastaa LidarSpeciä (%zu sädettä, angle_min %.4f, askel %.6f); hylätään",
-                                 m.ranges.size(), m.angle_min, m.angle_increment);
-            return;
-        }
-        LidarScan scan;
-        scan.stamp = rclcpp::Time(m.header.stamp).seconds();
-        scan.ranges.assign(m.ranges.begin(), m.ranges.end());
+        const auto scan = toLidarScan(m, *this);
+        if (!scan) return;
 
         const auto start = std::chrono::steady_clock::now();
-        pf_.update(scan, motionSince(scan.stamp));
+        pf_.update(*scan, motionSince(scan->stamp));
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         maxUpdateMs_ = std::max(maxUpdateMs_, ms);
         if (++scans_ % 400 == 0)  // ~10 s välein
             RCLCPP_INFO(get_logger(), "pyyhkäisyjä %d, päivitys max %.1f ms, Neff %.0f", scans_, maxUpdateMs_,
                         pf_.effectiveSampleSize());
 
-        const Pose2D p = pf_.estimate();
-        const double d = SensorSpec{}.poseOffset;  // taka-akseli -> base_link
+        const Pose2D p = moveForward(pf_.estimate(), SensorSpec{}.poseOffset);  // taka-akseli -> base_link
         geometry_msgs::msg::PoseStamped out;
         out.header.stamp = lastImu_ ? rclcpp::Time(static_cast<int64_t>(*lastImu_ * 1e9), RCL_ROS_TIME)
                                     : rclcpp::Time(m.header.stamp);
         out.header.frame_id = "odom";
-        out.pose.position.x = p.x + d * std::cos(p.yaw);
-        out.pose.position.y = p.y + d * std::sin(p.yaw);
+        out.pose.position.x = p.x;
+        out.pose.position.y = p.y;
         out.pose.orientation.z = std::sin(p.yaw / 2.0);
         out.pose.orientation.w = std::cos(p.yaw / 2.0);
         posePub_->publish(out);

@@ -1,7 +1,7 @@
 """Kisa-ajon animaatio (GIF) mpc_benchmarkin CSV:stä: rata, auto ja nopeuden mukaan
 väritetty jälki. README:n kuva docs/race.gif:
 
-    build/mpc_benchmark 16 /tmp/race.csv normal 8
+    build/mpc_benchmark --duration 16 --progress-weight 8 --csv /tmp/race.csv
     .venv/bin/python tools/race_gif.py /tmp/race.csv docs/race.gif [--build build] [--fps 20]
 
 CSV:n sarakkeet (mpc_benchmark): time [s], x, y [m] (taka-akseli), heading [rad], speed [m/s].

@@ -5,11 +5,15 @@
 // Tarkoituksellinen ero: CarModel pysäyttää liikkeen rajoilla (v = 0, |delta| = max),
 // joten pisteet otetaan rajojen sisäpuolelta.
 //
-// Lisäksi: dynaaminen malli (CarDynamicsModel, oman simulaation --dynamic) palautuu
+// Lisäksi: C++:n vakiot (auto, seinät, anturit) vastaavat constants.py:tä, jota solveri ja
+// Gazebon maailma käyttävät, ja dynaaminen malli (CarDynamicsModel, oman simulaation --dynamic) palautuu
 // kinemaattiseksi, kun pito riittää. Maltillinen ajo (sivukiihtyvyys < 3 m/s², kiihtyvyys
 // ±1.5 m/s²) 10 s molemmilla malleilla samasta alkutilasta; taka-akselin paikkojen ero pieni.
 
+#include "../src/robot/estimator/sensors.hpp"
+#include "../src/robot/localization/lidar.hpp"
 #include "../src/robot/robot.hpp"
+#include "shared_constants.hpp"
 
 extern "C" {
 #include "acados/utils/types.h"
@@ -19,10 +23,50 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <iterator>
 #include <vector>
+
+// C++:n oletusarvot vs. constants.py (solveri, Gazebo). Palauttaa erojen määrän.
+static int compareConstants()
+{
+    namespace c = shared_constants;
+    const CarModel car;
+    const LidarSpec lidar;
+    const SensorSpec sensors;
+    const struct { const char* name; double cpp, python; } pairs[] = {
+        {"wheelbase", car.wheelbase, c::WHEELBASE},
+        {"maxSteer", car.maxSteer, c::MAX_STEER},
+        {"steerTimeConstant", car.steerTimeConstant, c::STEER_TIME_CONSTANT},
+        {"rollingResistance", car.rollingResistance, c::ROLLING_RESISTANCE},
+        {"quadraticDrag", car.quadraticDrag, c::QUADRATIC_DRAG},
+        {"wallOffset", walls::wallOffset, c::WALL_OFFSET},
+        {"wallThickness", walls::thickness, c::WALL_THICKNESS},
+        {"wallHeight", walls::height, c::WALL_HEIGHT},
+        {"wallSegments", walls::segmentsPerSide, c::WALL_SEGMENTS},
+        {"gyroNoise", sensors.gyroNoise, c::GYRO_NOISE},
+        {"gyroBias", sensors.gyroBias, c::GYRO_BIAS},
+        {"lidar.beams", static_cast<double>(lidar.beams), c::LIDAR_BEAMS},
+        {"lidar.angleMin", lidar.angleMin, -c::LIDAR_ANGLE},
+        {"lidar.angleStep", lidar.angleStep, 2 * c::LIDAR_ANGLE / (c::LIDAR_BEAMS - 1)},
+        {"lidar.rangeMin", lidar.rangeMin, c::LIDAR_RANGE_MIN},
+        {"lidar.rangeMax", lidar.rangeMax, c::LIDAR_RANGE_MAX},
+        {"lidar.rate", lidar.rate, c::LIDAR_RATE},
+        {"lidar.rangeNoise", lidar.rangeNoise, c::LIDAR_NOISE},
+        {"lidar.mountOffset", lidar.mountOffset, c::LIDAR_MOUNT_OFFSET},
+    };
+    int differences = 0;
+    for (const auto& p : pairs)
+        if (std::abs(p.cpp - p.python) > 1e-12) {
+            std::printf("VAKIO EROAA: %s C++ %.12g, constants.py %.12g\n", p.name, p.cpp, p.python);
+            ++differences;
+        }
+    std::printf("shared_constants: compared=%zu differences=%d\n", std::size(pairs), differences);
+    return differences;
+}
 
 int main()
 {
+    const int constantDifferences = compareConstants();
     CarModel model;
     std::mt19937 rng(12345);
     auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
@@ -44,7 +88,7 @@ int main()
 
         const double xMpc[7] = {x[0], x[1], x[2], x[3], x[4], x[5], 0.0};
         const double uMpc[3] = {u[0], u[1], progressRate};
-        const double p[9] = {};  // parametrit eivät vaikuta dynamiikkaan
+        const double p[6] = {};  // parametrit eivät vaikuta dynamiikkaan
         double fMpc[7];
         const double* arg[3] = {xMpc, uMpc, p};
         double* res[1] = {fMpc};
@@ -83,5 +127,5 @@ int main()
     // (kiertymisnopeus 0.993 x kinemaattinen, dynaaminen malli 0.996 x).
     const double gapTolerance = 0.10;
     std::printf("dynamic_vs_kinematic: max_position_gap=%.4f m tolerance=%.2f m\n", maxGap, gapTolerance);
-    return maxError <= tolerance && maxGap <= gapTolerance ? 0 : 1;
+    return constantDifferences == 0 && maxError <= tolerance && maxGap <= gapTolerance ? 0 : 1;
 }

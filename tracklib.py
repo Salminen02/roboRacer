@@ -38,13 +38,7 @@ from pathlib import Path
 import numpy as np
 from scipy.interpolate import BSpline, CubicSpline, splev, splprep
 
-# Auton mitat geometrian tarkistukseen. Huom: kopio CarModelista (car_model.hpp: wheelbase,
-# maxSteer); pidä samana.
-WHEELBASE = 0.30
-MAX_STEERING = 0.65
-# Seinät radan reunasta (track_walls.hpp: walls::wallOffset, thickness); pidä samana.
-WALL_OFFSET = 0.3
-WALL_THICKNESS = 0.10
+from constants import MAX_STEER, WALL_OFFSET, WALL_THICKNESS, WHEELBASE
 
 # [m] sisäseinän pinnan pienin sallittu kaarresäde (random22: 0.14 m kohdassa s ≈ 28 m).
 MIN_INNER_WALL_RADIUS = 0.05
@@ -226,7 +220,7 @@ def check_track(track, samples_per_meter=20):
     errors = []
     max_curvature = np.max(np.abs(curvature))
     min_radius = 1.0 / max_curvature if max_curvature > 0 else np.inf
-    steering_radius = WHEELBASE / np.tan(MAX_STEERING)
+    steering_radius = WHEELBASE / np.tan(MAX_STEER)
     if min_radius <= steering_radius:
         errors.append(f"pienin kaarresäde {min_radius:.2f} m <= auton kääntösäde {steering_radius:.2f} m")
     inner = np.where(curvature > 0, wl, wr) + WALL_OFFSET + WALL_THICKNESS / 2

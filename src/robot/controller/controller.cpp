@@ -129,8 +129,6 @@ void acadosNMPC::solveCurrentState(const State& state)
     if (!opponentTrajectory.empty()) {
         predictionStart = predictionPosition(opponentTrajectory, opponentPredictionAge);
     }
-    const double opponentDistance = std::hypot(state[CarModel::px] - opponentState[CarModel::px], state[CarModel::py] - opponentState[CarModel::py]);
-    const bool hardConstraintActive = hardSafetyRadius > 0.0 && opponentDistance <= hardConstraintActivationDistance;
     for (int k = 0; k <= N; ++k) {
         const double elapsed = k * controlInterval;
         track::Point opponentPosition{
@@ -142,10 +140,9 @@ void acadosNMPC::solveCurrentState(const State& state)
             opponentPosition.x += opponentState[CarModel::px] - predictionStart.x;
             opponentPosition.y += opponentState[CarModel::py] - predictionStart.y;
         }
-        double p[9] = {progressWeight, trackMargin, opponentPosition.x, opponentPosition.y,
-                       safetyRadius, maxSpeed, hardConstraintActive ? opponentState[CarModel::px] : 0.0,
-                       hardConstraintActive ? opponentState[CarModel::py] : 0.0, hardConstraintActive ? hardSafetyRadius : 0.0};
-        car_mpcc_acados_update_params(capsule, k, p, 9);
+        double p[CAR_MPCC_NP] = {progressWeight, trackMargin, opponentPosition.x, opponentPosition.y,
+                                 safetyRadius, maxSpeed};
+        car_mpcc_acados_update_params(capsule, k, p, CAR_MPCC_NP);
     }
 
     int status = car_mpcc_acados_solve(capsule);

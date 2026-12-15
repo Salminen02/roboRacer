@@ -165,10 +165,9 @@ public:
     // (Bresenham) ja päätepisteen varatuksi; ei osumaa (inf) = vapaa rangeMax:iin asti.
     // poses: avainkehysten asennot (diagnostiikka, esim. todelliset asennot: kartan
     // rasteroinnin virhe erikseen SLAMin asentovirheestä). Oletus: optimoidut asennot.
-    // resolution <= 0: mapResolution.
-    GridMap buildMap(double resolution = 0.0, const std::vector<Pose2D>* poses = nullptr) const
+    GridMap buildMap(const std::vector<Pose2D>* poses = nullptr) const
     {
-        if (resolution <= 0.0) resolution = cfg_.mapResolution;
+        const double resolution = cfg_.mapResolution;
         auto poseOf = [&](int k) -> const Pose2D& { return poses ? (*poses)[k] : graph_.node(k); };
         const double hit = cfg_.mapHit, miss = cfg_.mapMiss;
         constexpr double clampLog = 5.0;  // log-odds

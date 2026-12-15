@@ -11,14 +11,16 @@
 //   kehänopeus [m/s] + kohina. Gazebon pyörät luistavat, joten tämä EI ole täsmälleen auton
 //   nopeus, kuten ei oikeassakaan autossa.
 // /pose (geometry_msgs/PoseStamped): base_linkin (auton keskipiste) paikka ja suunta
-//   maailmassa + kohina. Tosipaikkaan lisätään kohina, koska oikeaa lidar-paikannusta ei
-//   vielä ole; kohinatasot SensorSpecistä (src/robot/estimator/sensors.hpp).
+//   maailmassa + kohina. Vertailuun ilman lidar-paikannusta (run.sh --localization truth);
+//   kohinatasot SensorSpecistä (src/robot/estimator/sensors.hpp).
 //
 // Parametrit: seed [int, oletus 1] kohinageneraattorin siemen.
 //            publish_pose [bool, oletus true]: julkaise simuloitu paikannus (tosi + kohina).
 //            false, kun paikannus tulee lidarista (run.sh --localization lidar).
 
 #include "robot/estimator/sensors.hpp"
+#include "ros_convert.hpp"
+#include "shared_constants.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -28,18 +30,8 @@
 #include <cmath>
 #include <random>
 
-namespace {
-
-// Huom: sama kuin gazebo/make_world.py: WHEEL_RADIUS. Oikeassa autossa vastaava luku on
-// VESC:n kierrokset -> m/s -kerroin, joka kalibroidaan.
-constexpr double kWheelRadius = 0.05;  // [m]
-
-double yawFromQuaternion(const geometry_msgs::msg::Quaternion& q)
-{
-    return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-}
-
-}  // namespace
+// Oikeassa autossa vastaava luku on VESC:n kierrokset -> m/s -kerroin, joka kalibroidaan.
+constexpr double kWheelRadius = shared_constants::WHEEL_RADIUS;  // [m]
 
 class SimSensorsNode : public rclcpp::Node {
 public:

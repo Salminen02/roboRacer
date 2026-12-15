@@ -2,6 +2,7 @@
 #include "../car_model.hpp"
 #include <vector>
 #include "c_generated_code/acados_solver_car_mpcc.h"
+#include "shared_constants.hpp"
 
 using State = CarModel::State;
 
@@ -15,13 +16,13 @@ struct PredictedState {
 // se saa tilan ja palauttaa ohjauksen, joten samaa koodia käyttävät oma simulaatio
 // (sim.cpp), benchmark ja Gazebo-solmu (gazebo/mpc_node.cpp).
 //
-//   tila  x = [px, py, yaw, delta, v]   (CarModel::X; delta = ohjauskulma)
+//   tila  x = [px, py, yaw, delta, v, steer]   (CarModel::X; delta = servon asetusarvo,
+//                                               steer = pyörien todellinen kulma)
 //   ohjaus u = [accel, steerRate]        (CarModel::U)
 // MPC:n sisäisessä tilassa on lisäksi radan etenemismuuttuja theta (currentTheta),
 // yksikkönä kProgressScale metriä: kaarenpituus s [m] = kProgressScale * theta.
-// Solverin etenemismuuttujan skaala [m / yksikkö]. Huom: kopio acados.py:n
-// PROGRESS_SCALE:sta (numeriikka: painot ja LM-regularisointi viritetty tälle); pidä samana.
-inline constexpr double kProgressScale = 55.467742092310985 / 6.28318530717958647692;
+// Solverin etenemismuuttujan skaala [m / yksikkö], sama kuin solverissa (constants.py).
+inline constexpr double kProgressScale = shared_constants::PROGRESS_SCALE;
 
 class acadosNMPC {
  public:
@@ -44,9 +45,7 @@ class acadosNMPC {
    // sallittu etäisyys nimellisleveydellä); sama käytävä, mutta toimii mille tahansa radalle.
    double trackMargin = 0.15;
    double maxSpeed = 200.0;
-   double safetyRadius = 0.0;
-   double hardSafetyRadius = 0.0;
-   double hardConstraintActivationDistance = 0.0;
+   double safetyRadius = 0.0;  // [m] vastustajan ennusteeseen, pehmeä rajoite; 0 = pois
 
    void setOpponentPrediction(const State& state, const std::vector<PredictedState>& trajectory, double age);
 

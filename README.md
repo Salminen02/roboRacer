@@ -11,7 +11,7 @@ Gazebo Harmonic through ROS 2 nodes that use only real-car sensor topics.
 First lap from a standing start on the `random22` track (own simulator, racing tuning):
 the MPCC plans 5 s ahead with the whole track baked into the solver, so it brakes before
 the corners, cuts them on the inside and reaches 7 m/s on the straights (car drawn 2×
-size). Regenerate: `build/mpc_benchmark 16 race.csv normal 8` and
+size). Regenerate: `build/mpc_benchmark --duration 16 --progress-weight 8 --csv race.csv` and
 `.venv/bin/python tools/race_gif.py race.csv docs/race.gif`.
 
 ```
@@ -54,7 +54,7 @@ within a few centimetres of the true track (green). Regenerate with
   ~0.4 m/s when braking; −4 m/s² commanded gives −4.5 m/s² instead of −5.4).
 - **Minimum-time reference** (`tools/min_time_line.py`): offline lap-time-optimal line with the
   same vehicle model and limits (CasADi + IPOPT), compared against an MPC run lap by lap:
-  `build/mpc_benchmark 30 run.csv normal 8 && .venv/bin/python tools/min_time_line.py --compare run.csv --plot cmp.png`.
+  `build/mpc_benchmark --duration 30 --progress-weight 8 --csv run.csv && .venv/bin/python tools/min_time_line.py --compare run.csv --plot cmp.png`.
 - **Arbitrary tracks** (`tracklib.py`, `tracks/`): CSV in the F1TENTH/TUM format
   (`x, y, w_tr_right, w_tr_left`) -> periodic arc-length cubic spline, geometry checks.
   Select the track per build: `cmake -B build_x -DRR_TRACK=$PWD/tracks/x.csv`.
@@ -89,6 +89,9 @@ python3 -m venv .venv
 .venv/bin/pip install -e <acados>/interfaces/acados_template casadi numpy scipy matplotlib pillow
 ```
 
+Shared constants (car, limits, walls, sensors) are in `constants.py`; `./check.sh` verifies that
+the C++ defaults match.
+
 ## Build and run
 
 ```bash
@@ -115,8 +118,8 @@ Another track: `cmake -S . -B build_hairpin -DRR_TRACK=$PWD/tracks/hairpin.csv`,
 
 ## Documentation
 
-- `docs/ARCHITECTURE.md`: design, data flow, coordinate frames, measured results and
-  lessons from moving from the own simulator to Gazebo.
+- `docs/ARCHITECTURE.md`: design, data flow diagrams, coordinate frames, open problems.
+- `docs/HISTORY.md`: measured results and lessons from moving from the own simulator to Gazebo.
 - `MPC.md`: the MPCC formulation.
 
 Code identifiers are in English; comments and the documentation above are in Finnish

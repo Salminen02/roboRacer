@@ -1,156 +1,127 @@
 #!/usr/bin/env bash
-# Headless-tarkistus (deterministinen) oletusradalla (build/, RR_TRACK):
-#   normal     säädin näkee todellisen tilan
-#   racing     normal kilpavirityksellä (progress_weight 8)
-#   estimated  säädin näkee EKF:n tilan simuloiduista antureista (paikannus = tosi + kohina)
-#   lidar      kuten estimated, mutta paikannus lidarista partikkelisuotimella
-#   dynamic    racing dynaamisella fysiikalla (CarDynamicsModel: renkaat luistavat, kuten
-#              Gazebossa; MPC:n malli pysyy kinemaattisena)
+# Headless-tarkistus (deterministinen). ./check.sh [kesto_s, oletus 30]
+#
+# Oletusradalla (build/, RR_TRACK):
+#   vakiot ja mallit   C++ vs. constants.py, CarModel vs. acadosin malli (model_consistency)
+#   kartta             säteenheitto vs. tarkka geometria, radan irrotus kartasta
+#   mapping            kartoituskierros: SLAM -> kartta -> rata vs. todellinen
+#   normal, racing     säädin näkee todellisen tilan (progress_weight 1 ja 8)
+#   dynamic            racing dynaamisella fysiikalla (renkaat luistavat, kuten Gazebossa)
 #   dynamic_estimated  dynamic + estimaattori (pyörien luisto näkyy pyöräanturissa)
-# kartoituskierros (SLAM -> kartta -> rata, ks. mapping_check)
-# sekä racing ja kartoitus jokaisella muulla radalla (tracks/*.csv, omat buildit build_tracks/), ja
-# hylkää ajon, jos solveri epäonnistuu, auto karkaa radalta, tulosteessa on NaN tai
-# estimointi- / paikannusvirhe on liian suuri. Lisäksi mallin yhtäpitävyys (CarModel vs.
-# acados) ja kartan säteenheiton tarkkuus.
-# Ohjauslaskennan kesto riippuu koneen kuormasta, joten yli 50 ms:n laskennat ovat vain
-# varoitus (muuten tarkistus olisi epädeterministinen).
+#   estimated, lidar   säädin näkee EKF:n tilan; paikannus = tosi + kohina tai partikkelisuodin
+# Muilla radoilla (tracks/*.csv, omat buildit build_tracks/): racing ja mapping.
+# Huom: dynaamista fysiikkaa ei ajeta muilla radoilla, koska hairpin ajaa ulos (avoin ongelma,
+# docs/ARCHITECTURE.md).
+#
+# Ajo hylätään, jos solveri epäonnistuu, auto karkaa radalta, tulosteessa on NaN tai jokin
+# mittari ylittää rajansa. Ohjauslaskennan kesto riippuu koneen kuormasta, joten yli 50 ms:n
+# laskennat ovat vain varoitus (muuten tarkistus olisi epädeterministinen).
 set -euo pipefail
 cd "$(dirname "$0")"
+DURATION="${1:-30}"
 fail() { echo "CHECK FAILED: $1" >&2; exit 1; }
-./build/model_consistency || fail "C++-malli (CarModel) ja MPC-malli (acados.py) eroavat"
 
-# Kartan säteenheitto vs. tarkka geometria. 2026-12-11: mediaani 0.014 m, p95 0.036 m,
-# poikkeamat 0.14 % (seinän suuntaiset säteet, ks. tools/localization_check.cpp).
-loc=$(./build/localization_check)
-echo "$loc"
-awk '/raycast_median_error=/ { for (i = 1; i <= NF; ++i) { split($i, kv, "="); v[kv[1]] = kv[2] } }
-    END {
-        if (v["raycast_median_error"] > 0.04) { print "CHECK FAILED: säteenheiton mediaanivirhe " v["raycast_median_error"]; exit 1 }
-        if (v["raycast_p95_error"] > 0.10)    { print "CHECK FAILED: säteenheiton p95-virhe " v["raycast_p95_error"]; exit 1 }
-        if (v["raycast_outliers"] > 0.01)     { print "CHECK FAILED: säteenheiton poikkeamia " v["raycast_outliers"]; exit 1 }
-    }' <<<"$loc" >&2
-
-# Avain=arvo-parit tulosteesta taulukkoon ja rajojen tarkistus (awk-ehto, jossa v["avain"]).
-check_values() {  # $1 = tuloste, $2 = awk-ehdot
-    awk '{ for (i = 1; i <= NF; ++i) if (split($i, kv, "=") == 2) v[kv[1]] = kv[2] } END { '"$2"' }' <<<"$1" >&2
+# limits <nimi> <tuloste> "avain op raja" ...: avain=arvo-parit tulosteesta, op on < tai >.
+# Puuttuva avain on virhe.
+limits() {
+    local name=$1 out=$2
+    shift 2
+    printf '%s\n' "$@" | awk -v name="$name" -v out="$out" '
+        BEGIN { n = split(out, words, /[ \t\n]+/); for (i = 1; i <= n; ++i) if (split(words[i], kv, "=") == 2) v[kv[1]] = kv[2] }
+        !($1 in v) { print "CHECK FAILED: " name ": " $1 " puuttuu"; bad = 1; next }
+        ($2 == "<" && !(v[$1] + 0 < $3 + 0)) || ($2 == ">" && !(v[$1] + 0 > $3 + 0)) {
+            print "CHECK FAILED: " name ": " $1 "=" v[$1] ", vaadittu " $2 " " $3; bad = 1 }
+        END { exit bad }' >&2
 }
 
-# Radan irrotus kartasta (trackextract.py): jokaisesta radasta ideaalikartta ja kohinainen
-# kartta -> irrotettu rata vs. alkuperäinen reunaviivoina. 2026-12-11: rms 0.019..0.024 m,
-# max 0.057..0.087 m, kaikki geometriatarkistukset läpi. Python = sama kuin CMakessa.
-python=$(grep -oP '^RR_PYTHON:FILEPATH=\K.*' build/CMakeCache.txt)
-extract_out=$(for noise in "" --noise; do "$python" tools/extract_check.py $noise; done) \
-    || fail "radan irrotus kaatui"
-echo "$extract_out"
-grep -q 'VIRHE' <<<"$extract_out" && fail "irrotettu rata ei läpäise geometriatarkistusta"
-while read -r line; do
-    check_values "$line" '
-        if (v["boundary_rms"] > 0.04) { print "CHECK FAILED: " v["track"] " reunojen rms " v["boundary_rms"] " > 0.04 m"; exit 1 }
-        if (v["boundary_max"] > 0.12) { print "CHECK FAILED: " v["track"] " reunojen max " v["boundary_max"] " > 0.12 m"; exit 1 }'
-done < <(grep '^track=' <<<"$extract_out")
+# laps <kierroksia 30 sekunnissa>: raja suhteutettuna ajon kestoon.
+laps() { awk -v l="$1" -v t="$DURATION" 'BEGIN { printf "%.3f", l * t / 30 }'; }
 
-# Kartoituskierros (tools/mapping_lap.cpp): GapFollower ajaa radan tuntematta sitä, SLAM
-# rakentaa kartan, trackextract irrottaa radan ja sitä verrataan todelliseen.
-# $1 = build-hakemisto, $2 = rata (CSV). 2026-12-11: random22 slam_rms_pos 0.043 m,
-# reunat rms 0.051 / max 0.133 m; hairpin 0.116 m, reunat 0.083 / 0.228 m.
-mapping_check() {
-    local dir map out
-    dir=$(mktemp -d)
-    map="$dir/map.yaml"
-    out=$("$1/mapping_lap" "$map") || { rm -rf "$dir"; fail "$2: kartoituskierros: silmukka ei sulkeutunut"; }
-    out+=$'\n'$("$python" tools/extract_check.py --map "$map" "$2") || { rm -rf "$dir"; fail "$2: radan irrotus SLAM-kartasta kaatui"; }
-    rm -rf "$dir"
+# drive <nimi> <build> [mpc_benchmarkin valitsimet]: ajaa, tarkistaa perusasiat, tulos $OUT:iin.
+drive() {
+    local name=$1 build=$2
+    shift 2
+    echo "== $name"
+    OUT=$("$build/mpc_benchmark" --duration "$DURATION" "$@") || fail "$name: ajo kaatui"
+    echo "$OUT"
+    grep -qiw 'nan' <<<"$OUT"                       && fail "$name: NaN tulosteessa"
+    grep -q 'failures=0 ' <<<"$OUT"                 || fail "$name: solverin epäonnistumisia"
+    grep -q 'track_center_violations=0' <<<"$OUT"   || fail "$name: keskipiste radan ulkopuolella"
+    grep -q 'controls_over_50ms=0' <<<"$OUT"        || echo "VAROITUS: ohjauslaskenta yli 50 ms (riippuu koneen kuormasta)" >&2
+}
+
+# mapping <nimi> <build> <rata.csv>: GapFollower ajaa radan tuntematta sitä, SLAM rakentaa
+# kartan, trackextract irrottaa radan ja sitä verrataan todelliseen. 2026-12-15: random22
+# slam_rms_pos 0.047, reunat rms 0.043 / max 0.106 m; hairpin 0.116, 0.083 / 0.209 m.
+mapping() {
+    local name=$1 build=$2 track=$3 map out
+    echo "== $name"
+    map="$TMP/map.yaml"
+    out=$("$build/mapping_lap" "$map") || fail "$name: silmukka ei sulkeutunut"
+    out+=$'\n'$("$PYTHON" tools/extract_check.py --map "$map" "$track") || fail "$name: radan irrotus SLAM-kartasta kaatui"
     echo "$out"
-    grep -q 'VIRHE' <<<"$out" && fail "$2: SLAM-kartasta irrotettu rata ei läpäise geometriatarkistusta"
-    grep -q ' collisions=0' <<<"$out" || fail "$2: kartoituskierroksella törmäyksiä"
-    check_values "$out" '
-        if (v["slam_rms_pos"] > 0.20)  { print "CHECK FAILED: slam_rms_pos " v["slam_rms_pos"] " > 0.20 m"; exit 1 }
-        if (v["boundary_rms"] > 0.12)  { print "CHECK FAILED: SLAM-radan reunojen rms " v["boundary_rms"] " > 0.12 m"; exit 1 }
-        if (v["boundary_max"] > 0.30)  { print "CHECK FAILED: SLAM-radan reunojen max " v["boundary_max"] " > 0.30 m"; exit 1 }'
+    grep -q 'VIRHE' <<<"$out" && fail "$name: SLAM-kartasta irrotettu rata ei läpäise geometriatarkistusta"
+    limits "$name" "$out" "collisions < 1" "slam_rms_pos < 0.20" "boundary_rms < 0.12" "boundary_max < 0.30"
 }
-echo "== mapping"
-mapping_check build "$(cat build/track_path.txt)"
 
-# racing = normal kilpavirityksellä (progress_weight 8, kuten Gazebon run.sh ja raylib).
-for scenario in normal racing dynamic dynamic_estimated estimated lidar; do
-    echo "== $scenario"
-    if [ "$scenario" = dynamic ]; then
-        out=$(./build/mpc_benchmark "${1:-30}" - normal 8 --dynamic)
-        echo "$out"
-        # 2026-12-13, 30 s: 3.129 kierrosta (kinemaattinen 3.195). Rajoilla 5 / 7 m/s² 2.821
-        # (kinemaattinen 2.901, Gazebo tosipaikalla 2.677). Raja ~5 % alempi.
-        check_values "$out" '
-            if (v["progress"] < 2.97 * '"${1:-30}"' / 30) { print "CHECK FAILED: dynamic: liian hidas (" v["progress"] " kierrosta)"; exit 1 }'
-    elif [ "$scenario" = dynamic_estimated ]; then
-        out=$(./build/mpc_benchmark "${1:-30}" - estimated 8 --dynamic)
-        echo "$out"
-        # 2026-12-13, 30 s: 3.038 kierrosta, est_rms_v 0.087 m/s (Gazebo, koko ketju: 2.754 ja
-        # 0.099). Rajoilla 5 / 7 m/s² 2.655 ja 0.109. Ilman luistoa est_rms_v on ~0.05.
-        check_values "$out" '
-            if (v["progress"] < 2.88 * '"${1:-30}"' / 30) { print "CHECK FAILED: dynamic_estimated: liian hidas (" v["progress"] " kierrosta)"; exit 1 }
-            if (v["est_rms_v"] > 0.15) { print "CHECK FAILED: dynamic_estimated: est_rms_v " v["est_rms_v"] " > 0.15 m/s"; exit 1 }'
-    elif [ "$scenario" = racing ]; then
-        out=$(./build/mpc_benchmark "${1:-30}" - normal 8)
-        echo "$out"
-        # 2026-12-13, 30 s: 3.195 kierrosta, lentävä kierros 8.31 s (optimi samoilla rajoilla
-        # 7.85 s, tools/min_time_line.py); rajoilla 5 / 7 m/s² 2.901, ennen tarkkaa
-        # etenemisehtoa (acados.py) 2.444. Raja ~5 % alempi.
-        check_values "$out" '
-            if (v["progress"] < 3.03 * '"${1:-30}"' / 30) { print "CHECK FAILED: racing: liian hidas (" v["progress"] " kierrosta)"; exit 1 }'
-    else
-        out=$(./build/mpc_benchmark "${1:-30}" - "$scenario")
-        echo "$out"
-    fi
-    grep -qiw 'nan' <<<"$out"                        && fail "$scenario: NaN tulosteessa"
-    grep -q  'failures=0 '              <<<"$out"    || fail "$scenario: solverin epäonnistumisia"
-    grep -q  'track_center_violations=0' <<<"$out"   || fail "$scenario: keskipiste radan ulkopuolella"
-    grep -q  'controls_over_50ms=0'     <<<"$out"    || echo "VAROITUS: ohjauslaskenta yli 50 ms (riippuu koneen kuormasta)" >&2
-    case "$scenario" in normal|racing|dynamic|dynamic_estimated) continue ;; esac
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+PYTHON=$(sed -n 's/^RR_PYTHON:FILEPATH=//p' build/CMakeCache.txt)  # sama kuin CMakessa
+DEFAULT_TRACK=$(cat build/track_path.txt)
 
-    # Estimaattori (anturikohinat: src/robot/estimator/sensors.hpp). 2026-12-11, 30 s:
-    # estimated est_rms_pos 0.020 / est_max_pos 0.056 m, lidar 0.009 / 0.049 m;
-    # gyron bias 0.020 estimoitu 0.020 rad/s. Rajat noin kaksinkertaiset.
-    check_values "$out" '
-        if (!("est_rms_pos" in v)) { print "CHECK FAILED: estimaattorin tulos puuttuu"; exit 1 }
-        if (v["est_rms_pos"] > 0.04) { print "CHECK FAILED: est_rms_pos " v["est_rms_pos"] " > 0.04 m"; exit 1 }
-        if (v["est_max_pos"] > 0.12) { print "CHECK FAILED: est_max_pos " v["est_max_pos"] " > 0.12 m"; exit 1 }
-        e = v["gyro_bias_est"] - v["gyro_bias_true"]; if (e < 0) e = -e
-        if (e > 0.005) { print "CHECK FAILED: gyron bias väärin (" e " rad/s)"; exit 1 }'
-    [ "$scenario" = lidar ] || continue
+./build/model_consistency || fail "C++:n ja Pythonin vakiot tai mallit eroavat"
 
-    # Partikkelisuodin. 2026-12-11, 30 s: loc_rms_pos 0.011 m, loc_max_pos 0.056 m.
-    # Huom: omassa simulaatiossa ei ole viivettä (pyyhkäisy käsitellään heti); Gazebossa on.
-    check_values "$out" '
-        if (!("loc_rms_pos" in v)) { print "CHECK FAILED: paikannuksen tulos puuttuu"; exit 1 }
-        if (v["loc_rms_pos"] > 0.05) { print "CHECK FAILED: loc_rms_pos " v["loc_rms_pos"] " > 0.05 m"; exit 1 }
-        if (v["loc_max_pos"] > 0.15) { print "CHECK FAILED: loc_max_pos " v["loc_max_pos"] " > 0.15 m"; exit 1 }'
-done
+# 2026-12-11: mediaani 0.014 m, p95 0.036 m, poikkeamat 0.14 % (seinän suuntaiset säteet,
+# ks. tools/localization_check.cpp).
+out=$(./build/localization_check)
+echo "$out"
+limits "säteenheitto" "$out" "raycast_median_error < 0.04" "raycast_p95_error < 0.10" "raycast_outliers < 0.01"
 
-# Muut radat (tracks/*.csv): jokainen leivotaan omaan solveriinsa (build_tracks/<nimi>),
-# ja kilpaviritys ajetaan 30 s. Varmistaa, ettei mikään oleta oletusrataa (muoto,
-# symmetriset leveydet, pituus). Ensimmäinen ajo generoi solverin (~40 s / rata).
-# raylibin lähdekoodi otetaan pääbuildista (ei verkkoa).
-default_track=$(cat build/track_path.txt)
+# Radan irrotus ideaalikartasta ja kohinaisesta kartasta, kaikki radat. 2026-12-11: reunat
+# rms 0.019..0.024 m, max 0.057..0.087 m.
+out=$(for noise in "" --noise; do "$PYTHON" tools/extract_check.py $noise; done) || fail "radan irrotus kaatui"
+echo "$out"
+grep -q 'VIRHE' <<<"$out" && fail "irrotettu rata ei läpäise geometriatarkistusta"
+while read -r line; do
+    limits "radan irrotus" "$line" "boundary_rms < 0.04" "boundary_max < 0.12"
+done < <(grep '^track=' <<<"$out")
+
+mapping mapping build "$DEFAULT_TRACK"
+
+# Kierrosrajat ~5 % alle mitatun (30 s, 2026-12-15: racing 3.194, dynamic 3.13,
+# dynamic_estimated 3.036). Estimointirajat ~2 × mitattu (2026-12-11: estimated est_rms_pos
+# 0.020 / max 0.056 m, lidar 0.009 / 0.049 m). est_rms_v ilman luistoa ~0.05, luistolla 0.087.
+drive normal build
+drive racing build --progress-weight 8
+limits racing "$OUT" "progress > $(laps 3.03)"
+drive dynamic build --progress-weight 8 --dynamic
+limits dynamic "$OUT" "progress > $(laps 2.97)"
+drive dynamic_estimated build --scenario estimated --progress-weight 8 --dynamic
+limits dynamic_estimated "$OUT" "progress > $(laps 2.88)" "est_rms_v < 0.15"
+ESTIMATOR=("est_rms_pos < 0.04" "est_max_pos < 0.12" "gyro_bias_est > 0.015" "gyro_bias_est < 0.025")  # tosi 0.02
+drive estimated build --scenario estimated
+limits estimated "$OUT" "${ESTIMATOR[@]}"
+# Partikkelisuodin, 2026-12-11: loc_rms_pos 0.011, loc_max_pos 0.056 m. Huom: omassa
+# simulaatiossa ei ole viivettä (pyyhkäisy käsitellään heti); Gazebossa on.
+drive lidar build --scenario lidar
+limits lidar "$OUT" "${ESTIMATOR[@]}" "loc_rms_pos < 0.05" "loc_max_pos < 0.15"
+
+# Muut radat: jokainen leivotaan omaan solveriinsa. Varmistaa, ettei mikään oleta
+# oletusrataa (muoto, symmetriset leveydet, pituus). Ensimmäinen ajo generoi solverin
+# (~40 s / rata). acados, Python ja raylib otetaan pääbuildista (ei verkkoa).
 for csv in tracks/*.csv; do
-    [ "$(realpath "$csv")" = "$(realpath "$default_track")" ] && continue
+    [ "$(realpath "$csv")" = "$(realpath "$DEFAULT_TRACK")" ] && continue
     name=$(basename "$csv" .csv)
-    echo "== rata $name (racing)"
-    # acados, Python ja raylib pääbuildista (ei verkkoa, samat polut kuin käyttäjä antoi).
-    cmake -S . -B "build_tracks/$name" -DRR_TRACK="$PWD/$csv" -DCMAKE_BUILD_TYPE=Release \
-        -DACADOS_DIR="$(sed -n 's/^ACADOS_DIR:PATH=//p' build/CMakeCache.txt)" -DRR_PYTHON="$python" \
+    build=build_tracks/$name
+    cmake -S . -B "$build" -DRR_TRACK="$PWD/$csv" -DCMAKE_BUILD_TYPE=Release \
+        -DACADOS_DIR="$(sed -n 's/^ACADOS_DIR:PATH=//p' build/CMakeCache.txt)" -DRR_PYTHON="$PYTHON" \
         -DFETCHCONTENT_SOURCE_DIR_RAYLIB="$PWD/build/_deps/raylib-src" > /dev/null \
         || fail "$name: konfigurointi (rata tai solverin generointi) epäonnistui"
-    cmake --build "build_tracks/$name" -j8 --target mpc_benchmark mapping_lap > /dev/null || fail "$name: käännös epäonnistui"
-    out=$("build_tracks/$name/mpc_benchmark" "${1:-30}" - normal 8)
-    echo "$out"
-    grep -qiw 'nan' <<<"$out"                      && fail "$name: NaN tulosteessa"
-    grep -q 'failures=0 '              <<<"$out"   || fail "$name: solverin epäonnistumisia"
-    grep -q 'track_center_violations=0' <<<"$out"  || fail "$name: keskipiste radan ulkopuolella"
-    # Keskinopeus ≥ 4 m/s (random22 ~5.2, hairpin ~5.5; rauhallinen viritys ~3.2).
-    check_values "$out" '
-        avg = v["progress"] * v["track_length"] / '"${1:-30}"'
-        if (avg < 4.0) { print "CHECK FAILED: '"$name"': keskinopeus " avg " m/s < 4"; exit 1 }'
-    echo "== rata $name (mapping)"
-    mapping_check "build_tracks/$name" "$csv"
+    cmake --build "$build" -j8 --target mpc_benchmark mapping_lap > /dev/null || fail "$name: käännös epäonnistui"
+    drive "rata $name (racing)" "$build" --progress-weight 8
+    # Keskinopeus yli 4 m/s (hairpin 2026-12-15 ~6.0; rauhallinen viritys ~3).
+    length=$(sed -nE 's/.*track_length=([0-9.]+).*/\1/p' <<<"$OUT")
+    limits "rata $name" "$OUT" "progress > $(awk -v t="$DURATION" -v l="$length" 'BEGIN { print 4 * t / l }')"
+    mapping "rata $name (mapping)" "$build" "$csv"
 done
 echo "CHECK OK"
